@@ -12,11 +12,12 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.Resource;
 import net.minecraft.server.packs.resources.ResourceManager;
+import net.minecraft.sounds.SoundSource;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.api.distmarker.OnlyIn;
 import org.lwjgl.glfw.GLFW;
 import org.slf4j.Logger;
-import net.minecraft.sounds.SoundSource;
+
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
 import javax.imageio.metadata.IIOMetadata;
@@ -26,7 +27,6 @@ import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.io.InputStream;
-import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
@@ -89,7 +89,6 @@ public class IntroScreen extends Screen {
             freeBuffers.offer(new int[PIXELS]);
         }
 
-        // Создаём одну текстуру на всю анимацию.
         NativeImage nativeImage = new NativeImage(
                 WIDTH,
                 HEIGHT,
@@ -108,6 +107,17 @@ public class IntroScreen extends Screen {
         startDecoder(mc.getResourceManager());
 
         IntroAnimMod.playSound();
+    }
+
+    // Подавляем фоновую музыку Minecraft на протяжении заставки.
+    @Override
+    public void tick() {
+        super.tick();
+
+        Minecraft mc = Minecraft.getInstance();
+
+        mc.getMusicManager().stopPlaying();
+        mc.getSoundManager().stop(null, SoundSource.MUSIC);
     }
 
     private void startDecoder(ResourceManager resourceManager) {
@@ -214,7 +224,6 @@ public class IntroScreen extends Screen {
 
                     FrameInfo info = readFrameInfo(metadata);
 
-                    // Применяем способ очистки предыдущего кадра.
                     if ("restoreToBackgroundColor".equals(previousDisposal)) {
 
                         Graphics2D g = canvas.createGraphics();
@@ -397,11 +406,8 @@ public class IntroScreen extends Screen {
 
                 info.delayMillis = Math.max(10, delay * 10);
 
-                org.w3c.dom.NamedNodeMap attributes =
-                        control.getAttributes();
-
                 org.w3c.dom.Node disposal =
-                        attributes.getNamedItem("disposalMethod");
+                        control.getAttributes().getNamedItem("disposalMethod");
 
                 if (disposal != null) {
                     info.disposal = disposal.getNodeValue();
@@ -553,7 +559,6 @@ public class IntroScreen extends Screen {
 
                 int argb = frame.pixels[row + x];
 
-                // BufferedImage ARGB -> NativeImage ABGR.
                 int abgr =
                         (argb & 0xFF00FF00)
                                 | ((argb & 0x00FF0000) >>> 16)
