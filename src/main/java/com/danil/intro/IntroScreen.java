@@ -1,8 +1,6 @@
 package com.danil.intro;
 
-import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.platform.NativeImage;
-
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
@@ -10,36 +8,24 @@ import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.sounds.SoundSource;
-import net.minecraft.client.resources.sounds.SimpleSoundInstance;
-import net.minecraft.client.sounds.SoundInstance;
+import net.minecraft.server.packs.resources.Resource;
 
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
 import javax.imageio.stream.ImageInputStream;
 import javax.imageio.metadata.IIOMetadata;
+import javax.imageio.metadata.IIOMetadataNode;
 
-import org.w3c.dom.Node;
-import org.w3c.dom.NamedNodeMap;
-
-import java.awt.Graphics2D;
 import java.awt.AlphaComposite;
+import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
 import java.io.InputStream;
 import java.util.Iterator;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 public class IntroScreen extends Screen {
 
     private static final int GIF_WIDTH = 800;
     private static final int GIF_HEIGHT = 450;
-
-    private static final int BUFFER_SIZE = 3;
-
-    private static final ResourceLocation TEXTURE_ID =
-            new ResourceLocation("introanim", "intro_frame");
 
     private static final String[] GIF_FILES = {
             "intro1.gif",
@@ -52,25 +38,17 @@ public class IntroScreen extends Screen {
             "intro8.gif"
     };
 
-    private final BlockingQueue<Frame> frames =
-            new ArrayBlockingQueue<>(BUFFER_SIZE);
+    private int currentGif = 0;
 
-    private final AtomicBoolean stopped = new AtomicBoolean(false);
-
-    private Thread decoderThread;
+    private GifSequence gif;
 
     private DynamicTexture dynamicTexture;
 
-    private SimpleSoundInstance introSound;
+    private ResourceLocation textureLocation;
 
-    private BufferedImage currentFrame;
+    private long nextFrameTime = 0;
 
-    private boolean soundStarted = false;
     private boolean finished = false;
-
-    private long soundStartTime;
-
-    private long nextFrameTime;
 
     public IntroScreen() {
         super(Component.empty());
@@ -80,316 +58,132 @@ public class IntroScreen extends Screen {
     protected void init() {
         super.init();
 
-        Minecraft mc = Minecraft.getInstance();
-
-        // Останавливаем обычную музыку Minecraft.
-        mc.getMusicManager().stopPlaying();
-        mc.getSoundManager().stop(null, SoundSource.MUSIC);
-
-        // Запускаем одну общую звуковую дорожку.
-        introSound = SimpleSoundInstance.forUI(
-                IntroAnimMod.INTRO_SOUND.get(),
-                1.0F
-        );
-
-        mc.getSoundManager().play(introSound);
-
-        soundStarted = true;
-        soundStartTime = System.currentTimeMillis();
-
-        // Запускаем один поток декодирования всех GIF.
-        decoderThread = new Thread(
-                this::decodeAllGifs,
-                "IntroAnim-GIF-Decoder"
-        );
-
-        decoderThread.setDaemon(true);
-        decoderThread.start();
-    }
-
-    private void decodeAllGifs() {
-
         try {
-            for (String file : GIF_FILES) {
+            textureLocation = new ResourceLocation(
+                    IntroAnimMod.MODID,
+                    "intro_frame"
+            );
 
-                if (stopped.get()) {
-                    break;
-                }
+            NativeImage image = new NativeImage(
+                    GIF_WIDTH,
+                    GIF_HEIGHT,
+                    false
+            );
 
-                ResourceLocation location =
-                        new ResourceLocation(
-                                "introanim",
-                                "textures/" + file
-                        );
+            dynamicTexture = new DynamicTexture(image);
 
-                try (InputStream input =
-                             Minecraft.getInstance()
-                                     .getResourceManager()
-                                     .getResource(location)
-                                     .orElseThrow()
-                                     .open()) {
+            Minecraft.getInstance()
+                    .getTextureManager()
+                    .register(textureLocation, dynamicTexture);
 
-                    decodeGif(input);
-                }
-            }
+            // Открываем первый GIF.
+            openNextGif();
 
-        } catch (InterruptedException ignored) {
-            Thread.currentThread().interrupt();
+            // Музыка запускается только один раз.
+            IntroAnimMod.playIntroSound();
 
         } catch (Exception e) {
-            System.err.println(
-                    "[IntroAnim] Ошибка декодирования GIF:"
-            );
             e.printStackTrace();
-
-        } finally {
-            stopped.set(true);
+            finishIntro();
         }
     }
 
-    private void decodeGif(InputStream input)
-            throws Exception {
+    private void openNextGif() throws Exception {
 
-        try (ImageInputStream stream =
-                     ImageIO.createImageInputStream(input)) {
+        closeCurrentGif();
 
-            Iterator<ImageReader> readers =
-                    ImageIO.getImageReaders(stream);
-
-            if (!readers.hasNext()) {
-                throw new IllegalStateException(
-                        "Не найден GIF reader"
-                );
-            }
-
-            ImageReader reader = readers.next();
-
-            try {
-                reader.setInput(stream, false, false);
-
-                int count = reader.getNumImages(true);
-
-                BufferedImage canvas = new BufferedImage(
-                        GIF_WIDTH,
-                        GIF_HEIGHT,
-                        BufferedImage.TYPE_INT_ARGB
-                );
-
-                for (int i = 0; i < count; i++) {
-
-                    if (Thread.currentThread().isInterrupted()) {
-                        return;
-                    }
-
-                    BufferedImage image = reader.read(i);
-
-                    IIOMetadata metadata =
-                            reader.getImageMetadata(i);
-
-                    Node root = metadata.getAsTree(
-                            "javax_imageio_gif_image_1.0"
-                    );
-
-                    Node descriptor =
-                            findNode(root, "ImageDescriptor");
-
-                    Node control =
-                            findNode(root, "GraphicControlExtension");
-
-                    int x = getInt(
-                            descriptor,
-                            "imageLeftPosition",
-                            0
-                    );
-
-                    int y = getInt(
-                            descriptor,
-                            "imageTopPosition",
-                            0
-                    );
-
-                    int delay = getInt(
-                            control,
-                            "delayTime",
-                            5
-                    );
-
-                    String disposal = getString(
-                            control,
-                            "disposalMethod",
-                            "none"
-                    );
-
-                    BufferedImage previous = null;
-
-                    if ("restoreToPrevious".equals(disposal)) {
-                        previous = copyImage(canvas);
-                    }
-
-                    Graphics2D graphics = canvas.createGraphics();
-
-                    graphics.setComposite(
-                            AlphaComposite.SrcOver
-                    );
-
-                    graphics.drawImage(image, x, y, null);
-                    graphics.dispose();
-
-                    // Передаём готовый полный кадр.
-                    BufferedImage completeFrame =
-                            copyImage(canvas);
-
-                    int frameDelay = Math.max(
-                            20,
-                            delay * 10
-                    );
-
-                    frames.put(
-                            new Frame(
-                                    completeFrame,
-                                    frameDelay
-                            )
-                    );
-
-                    // Обрабатываем способ очистки GIF.
-                    if ("restoreToBackgroundColor".equals(disposal)) {
-
-                        Graphics2D clear = canvas.createGraphics();
-
-                        clear.setComposite(
-                                AlphaComposite.Clear
-                        );
-
-                        clear.fillRect(
-                                x,
-                                y,
-                                image.getWidth(),
-                                image.getHeight()
-                        );
-
-                        clear.dispose();
-
-                    } else if ("restoreToPrevious".equals(disposal)
-                            && previous != null) {
-
-                        canvas = previous;
-                    }
-                }
-
-            } finally {
-                reader.dispose();
-            }
-        }
-    }
-
-    private static Node findNode(Node root, String name) {
-
-        if (root == null) {
-            return null;
-        }
-
-        if (name.equals(root.getNodeName())) {
-            return root;
-        }
-
-        Node child = root.getFirstChild();
-
-        while (child != null) {
-
-            Node result = findNode(child, name);
-
-            if (result != null) {
-                return result;
-            }
-
-            child = child.getNextSibling();
-        }
-
-        return null;
-    }
-
-    private static int getInt(
-            Node node,
-            String attribute,
-            int fallback
-    ) {
-
-        String value = getString(
-                node,
-                attribute,
-                null
-        );
-
-        if (value == null) {
-            return fallback;
-        }
-
-        try {
-            return Integer.parseInt(value);
-        } catch (NumberFormatException ignored) {
-            return fallback;
-        }
-    }
-
-    private static String getString(
-            Node node,
-            String attribute,
-            String fallback
-    ) {
-
-        if (node == null) {
-            return fallback;
-        }
-
-        NamedNodeMap attributes = node.getAttributes();
-
-        if (attributes == null) {
-            return fallback;
-        }
-
-        Node value = attributes.getNamedItem(attribute);
-
-        return value == null
-                ? fallback
-                : value.getNodeValue();
-    }
-
-    private static BufferedImage copyImage(
-            BufferedImage source
-    ) {
-
-        BufferedImage copy = new BufferedImage(
-                GIF_WIDTH,
-                GIF_HEIGHT,
-                BufferedImage.TYPE_INT_ARGB
-        );
-
-        Graphics2D graphics = copy.createGraphics();
-
-        graphics.drawImage(source, 0, 0, null);
-
-        graphics.dispose();
-
-        return copy;
-    }
-
-    @Override
-    public void tick() {
-        super.tick();
-
-        if (finished) {
+        if (currentGif >= GIF_FILES.length) {
+            finishIntro();
             return;
         }
 
-        Minecraft mc = Minecraft.getInstance();
+        ResourceLocation location = new ResourceLocation(
+                IntroAnimMod.MODID,
+                "textures/" + GIF_FILES[currentGif]
+        );
 
-        // Если музыка закончилась — открываем главное меню.
-        if (soundStarted
-                && System.currentTimeMillis() - soundStartTime > 1000
-                && !mc.getSoundManager().isActive(introSound)) {
+        Resource resource = Minecraft.getInstance()
+                .getResourceManager()
+                .getResource(location)
+                .orElseThrow(() ->
+                        new IllegalStateException(
+                                "GIF not found: " + GIF_FILES[currentGif]
+                        )
+                );
 
+        InputStream input = resource.open();
+
+        gif = new GifSequence(input);
+
+        currentGif++;
+
+        // Первый кадр нового GIF показываем сразу.
+        nextFrameTime = 0;
+    }
+
+    private void updateFrame() {
+
+        if (finished || gif == null) {
+            return;
+        }
+
+        long now = System.nanoTime();
+
+        if (now < nextFrameTime) {
+            return;
+        }
+
+        try {
+            BufferedImage frame = gif.nextFrame();
+
+            if (frame == null) {
+                openNextGif();
+                return;
+            }
+
+            uploadFrame(frame);
+
+            long delay = Math.max(20, gif.getLastDelay());
+
+            nextFrameTime = now + delay * 1_000_000L;
+
+        } catch (Exception e) {
+            e.printStackTrace();
             finishIntro();
         }
+    }
+
+    private void uploadFrame(BufferedImage frame) {
+
+        NativeImage pixels = dynamicTexture.getPixels();
+
+        if (pixels == null) {
+            finishIntro();
+            return;
+        }
+
+        for (int y = 0; y < GIF_HEIGHT; y++) {
+            for (int x = 0; x < GIF_WIDTH; x++) {
+
+                int argb = frame.getRGB(x, y);
+
+                int a = (argb >>> 24) & 255;
+                int r = (argb >>> 16) & 255;
+                int g = (argb >>> 8) & 255;
+                int b = argb & 255;
+
+                // NativeImage использует порядок ABGR.
+                int abgr =
+                        (a << 24) |
+                        (b << 16) |
+                        (g << 8) |
+                        r;
+
+                pixels.setPixelRGBA(x, y, abgr);
+            }
+        }
+
+        dynamicTexture.upload();
     }
 
     @Override
@@ -400,104 +194,43 @@ public class IntroScreen extends Screen {
             float partialTick
     ) {
 
-        if (finished) {
-            return;
-        }
+        updateFrame();
 
-        long now = System.currentTimeMillis();
-
-        // Получаем следующий кадр только после времени
-        // отображения предыдущего кадра.
-        if (currentFrame == null || now >= nextFrameTime) {
-
-            Frame next = frames.poll();
-
-            if (next != null) {
-
-                currentFrame = next.image;
-                nextFrameTime = now + next.delay;
-
-                uploadFrame(currentFrame);
-            }
-        }
-
-        // Чёрный фон на случай загрузки первого кадра.
+        // Чёрный фон на случай, если изображение не занимает весь экран.
         graphics.fill(
                 0,
                 0,
-                this.width,
-                this.height,
+                width,
+                height,
                 0xFF000000
         );
 
-        if (dynamicTexture != null) {
+        if (dynamicTexture != null && textureLocation != null) {
 
-            RenderSystem.setShaderTexture(
-                    0,
-                    TEXTURE_ID
+            // Сохраняем пропорции 16:9 и размещаем GIF по центру.
+            float scale = Math.min(
+                    (float) width / GIF_WIDTH,
+                    (float) height / GIF_HEIGHT
             );
 
-            // Выводим весь кадр на весь экран.
-            // Исходный GIF: 800 x 450.
+            int drawWidth = Math.round(GIF_WIDTH * scale);
+            int drawHeight = Math.round(GIF_HEIGHT * scale);
+
+            int x = (width - drawWidth) / 2;
+            int y = (height - drawHeight) / 2;
+
             graphics.blit(
-                    TEXTURE_ID,
-                    0,
-                    0,
+                    textureLocation,
+                    x,
+                    y,
                     0.0F,
                     0.0F,
-                    this.width,
-                    this.height,
+                    drawWidth,
+                    drawHeight,
                     GIF_WIDTH,
                     GIF_HEIGHT
             );
         }
-    }
-
-    private void uploadFrame(BufferedImage frame) {
-
-        Minecraft mc = Minecraft.getInstance();
-
-        if (dynamicTexture == null) {
-
-            NativeImage nativeImage = new NativeImage(
-                    GIF_WIDTH,
-                    GIF_HEIGHT,
-                    true
-            );
-
-            dynamicTexture = new DynamicTexture(nativeImage);
-
-            mc.getTextureManager().register(
-                    TEXTURE_ID,
-                    dynamicTexture
-            );
-        }
-
-        NativeImage pixels = dynamicTexture.getPixels();
-
-        for (int y = 0; y < GIF_HEIGHT; y++) {
-
-            for (int x = 0; x < GIF_WIDTH; x++) {
-
-                int argb = frame.getRGB(x, y);
-
-                int a = (argb >> 24) & 0xFF;
-                int r = (argb >> 16) & 0xFF;
-                int g = (argb >> 8) & 0xFF;
-                int b = argb & 0xFF;
-
-                // NativeImage использует порядок ABGR.
-                int abgr =
-                        (a << 24)
-                                | (b << 16)
-                                | (g << 8)
-                                | r;
-
-                pixels.setPixelRGBA(x, y, abgr);
-            }
-        }
-
-        dynamicTexture.upload();
     }
 
     private void finishIntro() {
@@ -508,61 +241,24 @@ public class IntroScreen extends Screen {
 
         finished = true;
 
-        stopIntro();
+        IntroAnimMod.stopIntroSound();
 
-        Minecraft.getInstance().setScreen(
-                new TitleScreen()
-        );
+        closeCurrentGif();
+
+        Minecraft.getInstance().setScreen(new TitleScreen());
     }
 
-    private void stopIntro() {
+    private void closeCurrentGif() {
 
-        stopped.set(true);
+        if (gif != null) {
+            try {
+                gif.close();
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
 
-        if (decoderThread != null) {
-            decoderThread.interrupt();
+            gif = null;
         }
-
-        Minecraft mc = Minecraft.getInstance();
-
-        if (introSound != null) {
-            mc.getSoundManager().stop(
-                    introSound
-            );
-        }
-
-        frames.clear();
-
-        if (dynamicTexture != null) {
-
-            mc.getTextureManager().release(
-                    TEXTURE_ID
-            );
-
-            dynamicTexture = null;
-        }
-    }
-
-    @Override
-    public boolean keyPressed(
-            int keyCode,
-            int scanCode,
-            int modifiers
-    ) {
-
-        // ESC — немедленный выход из заставки.
-        if (keyCode == 256) {
-
-            finishIntro();
-
-            return true;
-        }
-
-        return super.keyPressed(
-                keyCode,
-                scanCode,
-                modifiers
-        );
     }
 
     @Override
@@ -579,22 +275,283 @@ public class IntroScreen extends Screen {
     public void removed() {
         super.removed();
 
-        if (!finished) {
-            stopIntro();
+        closeCurrentGif();
+
+        if (dynamicTexture != null) {
+            Minecraft.getInstance()
+                    .getTextureManager()
+                    .release(textureLocation);
+
+            dynamicTexture = null;
         }
     }
 
-    private static class Frame {
+    // --------------------------------------------------
+    // GIF DECODER
+    // --------------------------------------------------
 
-        final BufferedImage image;
-        final int delay;
+    private static class GifSequence {
 
-        Frame(
-                BufferedImage image,
-                int delay
+        private final InputStream input;
+        private final ImageInputStream imageInput;
+        private final ImageReader reader;
+
+        private final BufferedImage canvas;
+
+        private final int frameCount;
+
+        private int frameIndex = 0;
+
+        private int lastDelay = 33;
+
+        private String previousDisposal = "none";
+
+        private int previousLeft;
+        private int previousTop;
+        private int previousWidth;
+        private int previousHeight;
+
+        private BufferedImage previousSnapshot;
+
+        GifSequence(InputStream input) throws Exception {
+
+            this.input = input;
+
+            imageInput = ImageIO.createImageInputStream(input);
+
+            if (imageInput == null) {
+                throw new IllegalStateException(
+                        "Cannot open GIF image stream"
+                );
+            }
+
+            Iterator<ImageReader> readers =
+                    ImageIO.getImageReaders(imageInput);
+
+            if (!readers.hasNext()) {
+                throw new IllegalStateException(
+                        "No GIF reader found"
+                );
+            }
+
+            reader = readers.next();
+
+            reader.setInput(imageInput, false, false);
+
+            frameCount = reader.getNumImages(true);
+
+            canvas = new BufferedImage(
+                    GIF_WIDTH,
+                    GIF_HEIGHT,
+                    BufferedImage.TYPE_INT_ARGB
+            );
+        }
+
+        int getLastDelay() {
+            return lastDelay;
+        }
+
+        BufferedImage nextFrame() throws Exception {
+
+            if (frameIndex >= frameCount) {
+                return null;
+            }
+
+            // Применяем способ очистки предыдущего кадра.
+            applyPreviousDisposal();
+
+            BufferedImage frame = reader.read(frameIndex);
+
+            IIOMetadata metadata =
+                    reader.getImageMetadata(frameIndex);
+
+            IIOMetadataNode root = (IIOMetadataNode)
+                    metadata.getAsTree(
+                            "javax_imageio_gif_image_1.0"
+                    );
+
+            IIOMetadataNode descriptor =
+                    findNode(root, "ImageDescriptor");
+
+            IIOMetadataNode control =
+                    findNode(root, "GraphicControlExtension");
+
+            int left = getInt(
+                    descriptor,
+                    "imageLeftPosition",
+                    0
+            );
+
+            int top = getInt(
+                    descriptor,
+                    "imageTopPosition",
+                    0
+            );
+
+            int delay = getInt(
+                    control,
+                    "delayTime",
+                    3
+            );
+
+            lastDelay = Math.max(20, delay * 10);
+
+            String disposal = getString(
+                    control,
+                    "disposalMethod",
+                    "none"
+            );
+
+            // Сохраняем изображение до текущего кадра,
+            // если GIF требует restoreToPrevious.
+            BufferedImage snapshot = null;
+
+            if ("restoreToPrevious".equals(disposal)) {
+                snapshot = copyImage(canvas);
+            }
+
+            Graphics2D g = canvas.createGraphics();
+
+            g.setComposite(AlphaComposite.SrcOver);
+
+            g.drawImage(frame, left, top, null);
+
+            g.dispose();
+
+            previousLeft = left;
+            previousTop = top;
+
+            previousWidth = frame.getWidth();
+            previousHeight = frame.getHeight();
+
+            previousDisposal = disposal;
+            previousSnapshot = snapshot;
+
+            frameIndex++;
+
+            return copyImage(canvas);
+        }
+
+        private void applyPreviousDisposal() {
+
+            Graphics2D g = canvas.createGraphics();
+
+            if ("restoreToBackgroundColor".equals(
+                    previousDisposal
+            )) {
+
+                g.setComposite(AlphaComposite.Clear);
+
+                g.fillRect(
+                        previousLeft,
+                        previousTop,
+                        previousWidth,
+                        previousHeight
+                );
+
+            } else if ("restoreToPrevious".equals(
+                    previousDisposal
+            ) && previousSnapshot != null) {
+
+                g.setComposite(AlphaComposite.Src);
+
+                g.drawImage(
+                        previousSnapshot,
+                        0,
+                        0,
+                        null
+                );
+            }
+
+            g.dispose();
+        }
+
+        private static BufferedImage copyImage(
+                BufferedImage source
         ) {
-            this.image = image;
-            this.delay = delay;
+
+            BufferedImage copy = new BufferedImage(
+                    source.getWidth(),
+                    source.getHeight(),
+                    BufferedImage.TYPE_INT_ARGB
+            );
+
+            Graphics2D g = copy.createGraphics();
+
+            g.setComposite(AlphaComposite.Src);
+            g.drawImage(source, 0, 0, null);
+
+            g.dispose();
+
+            return copy;
+        }
+
+        private static IIOMetadataNode findNode(
+                IIOMetadataNode root,
+                String name
+        ) {
+
+            for (int i = 0; i < root.getLength(); i++) {
+
+                if (root.item(i) instanceof IIOMetadataNode node) {
+
+                    if (name.equals(node.getNodeName())) {
+                        return node;
+                    }
+
+                    IIOMetadataNode result =
+                            findNode(node, name);
+
+                    if (result != null) {
+                        return result;
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        private static int getInt(
+                IIOMetadataNode node,
+                String attribute,
+                int fallback
+        ) {
+
+            if (node == null) {
+                return fallback;
+            }
+
+            try {
+                return Integer.parseInt(
+                        node.getAttribute(attribute)
+                );
+            } catch (Exception e) {
+                return fallback;
+            }
+        }
+
+        private static String getString(
+                IIOMetadataNode node,
+                String attribute,
+                String fallback
+        ) {
+
+            if (node == null) {
+                return fallback;
+            }
+
+            String value = node.getAttribute(attribute);
+
+            return value == null || value.isEmpty()
+                    ? fallback
+                    : value;
+        }
+
+        void close() throws Exception {
+
+            reader.dispose();
+            imageInput.close();
+            input.close();
         }
     }
 }
