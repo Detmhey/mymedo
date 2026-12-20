@@ -1,6 +1,6 @@
+
 {
   "intro": {
-    "replace": true,
     "sounds": [
       {
         "name": "introanim:intro",
