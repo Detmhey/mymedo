@@ -1,3 +1,4 @@
+
 package com.danil.intro;
 
 import com.mojang.blaze3d.platform.NativeImage;
@@ -152,6 +153,11 @@ public class IntroScreen extends Screen {
 
     private void uploadFrame(BufferedImage frame) {
 
+        if (dynamicTexture == null) {
+            finishIntro();
+            return;
+        }
+
         NativeImage pixels = dynamicTexture.getPixels();
 
         if (pixels == null) {
@@ -169,6 +175,7 @@ public class IntroScreen extends Screen {
                 int g = (argb >>> 8) & 255;
                 int b = argb & 255;
 
+                // Преобразуем ARGB в ABGR для NativeImage.
                 int abgr =
                         (a << 24) |
                         (b << 16) |
@@ -182,42 +189,83 @@ public class IntroScreen extends Screen {
         dynamicTexture.upload();
     }
 
- 
+    // ==================================================
+    // ОТОБРАЖЕНИЕ GIF
+    // ==================================================
 
+    @Override
+    public void render(
+            GuiGraphics graphics,
+            int mouseX,
+            int mouseY,
+            float partialTick
+    ) {
 
-@Override
-public void render(
-        GuiGraphics graphics,
-        int mouseX,
-        int mouseY,
-        float partialTick
-) {
-    updateFrame();
+        updateFrame();
 
-    graphics.fill(
-            0,
-            0,
-            this.width,
-            this.height,
-            0xFF000000
-    );
-
-    if (dynamicTexture != null && textureLocation != null) {
-        graphics.blit(
-                textureLocation,
+        // Чёрный фон.
+        graphics.fill(
                 0,
                 0,
                 this.width,
                 this.height,
-                0.0F,
-                0.0F,
-                GIF_WIDTH,
-                GIF_HEIGHT,
-                GIF_WIDTH,
-                GIF_HEIGHT
+                0xFF000000
         );
+
+        // Отображаем всю GIF-текстуру на весь экран.
+        if (dynamicTexture != null && textureLocation != null) {
+
+            graphics.blit(
+                    textureLocation,
+                    0,
+                    0,
+                    this.width,
+                    this.height,
+                    0.0F,
+                    0.0F,
+                    GIF_WIDTH,
+                    GIF_HEIGHT,
+                    GIF_WIDTH,
+                    GIF_HEIGHT
+            );
+        }
     }
-}
+
+    // ==================================================
+    // ЗАВЕРШЕНИЕ ЗАСТАВКИ
+    // ==================================================
+
+    private void finishIntro() {
+
+        if (finished) {
+            return;
+        }
+
+        finished = true;
+
+        IntroAnimMod.stopIntroSound();
+
+        closeCurrentGif();
+
+        Minecraft.getInstance().setScreen(new TitleScreen());
+    }
+
+    // ==================================================
+    // ЗАКРЫТИЕ GIF
+    // ==================================================
+
+    private void closeCurrentGif() {
+
+        if (gif != null) {
+            try {
+                gif.close();
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+
+            gif = null;
+        }
+    }
 
     @Override
     public boolean shouldCloseOnEsc() {
@@ -231,25 +279,34 @@ public void render(
 
     @Override
     public void removed() {
+
         super.removed();
 
         closeCurrentGif();
 
         if (dynamicTexture != null) {
-            Minecraft.getInstance()
-                    .getTextureManager()
-                    .release(textureLocation);
+
+            if (textureLocation != null) {
+                Minecraft.getInstance()
+                        .getTextureManager()
+                        .release(textureLocation);
+            }
 
             dynamicTexture = null;
+            textureLocation = null;
         }
     }
 
-
+    // ==================================================
+    // GIF DECODER
+    // ==================================================
 
     private static class GifSequence {
 
         private final InputStream input;
+
         private final ImageInputStream imageInput;
+
         private final ImageReader reader;
 
         private final BufferedImage canvas;
@@ -285,6 +342,9 @@ public void render(
                     ImageIO.getImageReaders(imageInput);
 
             if (!readers.hasNext()) {
+                imageInput.close();
+                input.close();
+
                 throw new IllegalStateException(
                         "No GIF reader found"
                 );
@@ -432,6 +492,7 @@ public void render(
             Graphics2D g = copy.createGraphics();
 
             g.setComposite(AlphaComposite.Src);
+
             g.drawImage(source, 0, 0, null);
 
             g.dispose();
@@ -503,7 +564,9 @@ public void render(
         void close() throws Exception {
 
             reader.dispose();
+
             imageInput.close();
+
             input.close();
         }
     }
