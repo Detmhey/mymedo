@@ -10,6 +10,7 @@ import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.Resource;
+import net.minecraft.sounds.SoundSource;
 
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
@@ -51,6 +52,9 @@ public class IntroScreen extends Screen {
 
     private boolean finished = false;
 
+    // Защита от повторного запуска заставки.
+    private boolean initialized = false;
+
     public IntroScreen() {
         super(Component.empty());
     }
@@ -58,6 +62,15 @@ public class IntroScreen extends Screen {
     @Override
     protected void init() {
         super.init();
+
+        // Minecraft может повторно вызвать init()
+        // при изменении размера окна.
+        // Не открываем следующую GIF и не запускаем звук заново.
+        if (initialized || finished) {
+            return;
+        }
+
+        initialized = true;
 
         try {
             textureLocation = new ResourceLocation(
@@ -77,15 +90,53 @@ public class IntroScreen extends Screen {
                     .getTextureManager()
                     .register(textureLocation, dynamicTexture);
 
+            // Всегда начинаем с intro1.gif.
+            currentGif = 0;
             openNextGif();
 
+            // Запускаем звук только один раз.
             IntroAnimMod.playIntroSound();
+
+            stopMinecraftMusic();
 
         } catch (Exception e) {
             e.printStackTrace();
             finishIntro();
         }
     }
+
+    // ==================================================
+    // ОСТАНОВКА МУЗЫКИ MINECRAFT
+    // ==================================================
+
+    private void stopMinecraftMusic() {
+        Minecraft mc = Minecraft.getInstance();
+
+        // Останавливаем стандартную музыку Minecraft.
+        mc.getMusicManager().stopPlaying();
+
+        // Останавливаем все звуки категории MUSIC.
+        // Звук заставки не должен иметь эту категорию.
+        mc.getSoundManager().stop(
+                null,
+                SoundSource.MUSIC
+        );
+    }
+
+    @Override
+    public void tick() {
+        super.tick();
+
+        if (!finished) {
+            // Не позволяем Minecraft снова включить
+            // фоновую музыку во время заставки.
+            stopMinecraftMusic();
+        }
+    }
+
+    // ==================================================
+    // ПЕРЕКЛЮЧЕНИЕ GIF
+    // ==================================================
 
     private void openNextGif() throws Exception {
 
@@ -96,9 +147,11 @@ public class IntroScreen extends Screen {
             return;
         }
 
+        String fileName = GIF_FILES[currentGif];
+
         ResourceLocation location = new ResourceLocation(
                 IntroAnimMod.MODID,
-                "textures/" + GIF_FILES[currentGif]
+                "textures/" + fileName
         );
 
         Resource resource = Minecraft.getInstance()
@@ -106,7 +159,7 @@ public class IntroScreen extends Screen {
                 .getResource(location)
                 .orElseThrow(() ->
                         new IllegalStateException(
-                                "GIF not found: " + GIF_FILES[currentGif]
+                                "GIF not found: " + fileName
                         )
                 );
 
@@ -116,8 +169,13 @@ public class IntroScreen extends Screen {
 
         currentGif++;
 
+        // Первый кадр GIF показывается сразу.
         nextFrameTime = 0;
     }
+
+    // ==================================================
+    // ОБНОВЛЕНИЕ КАДРОВ
+    // ==================================================
 
     private void updateFrame() {
 
@@ -151,6 +209,10 @@ public class IntroScreen extends Screen {
         }
     }
 
+    // ==================================================
+    // ЗАГРУЗКА КАДРА В ТЕКСТУРУ
+    // ==================================================
+
     private void uploadFrame(BufferedImage frame) {
 
         if (dynamicTexture == null) {
@@ -175,7 +237,6 @@ public class IntroScreen extends Screen {
                 int g = (argb >>> 8) & 255;
                 int b = argb & 255;
 
-                // Преобразуем ARGB в ABGR для NativeImage.
                 int abgr =
                         (a << 24) |
                         (b << 16) |
@@ -190,7 +251,7 @@ public class IntroScreen extends Screen {
     }
 
     // ==================================================
-    // ОТОБРАЖЕНИЕ GIF
+    // ОТОБРАЖЕНИЕ
     // ==================================================
 
     @Override
@@ -203,7 +264,11 @@ public class IntroScreen extends Screen {
 
         updateFrame();
 
-        // Чёрный фон.
+        // Дополнительная защита от фоновой музыки.
+        if (!finished) {
+            stopMinecraftMusic();
+        }
+
         graphics.fill(
                 0,
                 0,
@@ -212,7 +277,6 @@ public class IntroScreen extends Screen {
                 0xFF000000
         );
 
-        // Отображаем всю GIF-текстуру на весь экран.
         if (dynamicTexture != null && textureLocation != null) {
 
             graphics.blit(
@@ -247,7 +311,9 @@ public class IntroScreen extends Screen {
 
         closeCurrentGif();
 
-        Minecraft.getInstance().setScreen(new TitleScreen());
+        Minecraft.getInstance().setScreen(
+                new TitleScreen()
+        );
     }
 
     // ==================================================
@@ -277,6 +343,10 @@ public class IntroScreen extends Screen {
         finishIntro();
     }
 
+    // ==================================================
+    // ОСВОБОЖДЕНИЕ ТЕКСТУРЫ
+    // ==================================================
+
     @Override
     public void removed() {
 
@@ -298,23 +368,18 @@ public class IntroScreen extends Screen {
     }
 
     // ==================================================
-    // GIF DECODER
+    // ДЕКОДЕР GIF
     // ==================================================
 
     private static class GifSequence {
 
         private final InputStream input;
-
         private final ImageInputStream imageInput;
-
         private final ImageReader reader;
-
         private final BufferedImage canvas;
-
         private final int frameCount;
 
         private int frameIndex = 0;
-
         private int lastDelay = 33;
 
         private String previousDisposal = "none";
@@ -333,6 +398,8 @@ public class IntroScreen extends Screen {
             imageInput = ImageIO.createImageInputStream(input);
 
             if (imageInput == null) {
+                input.close();
+
                 throw new IllegalStateException(
                         "Cannot open GIF image stream"
                 );
@@ -564,9 +631,7 @@ public class IntroScreen extends Screen {
         void close() throws Exception {
 
             reader.dispose();
-
             imageInput.close();
-
             input.close();
         }
     }
