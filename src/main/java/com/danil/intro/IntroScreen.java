@@ -12,17 +12,20 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.Resource;
 import net.minecraft.sounds.SoundSource;
 
+import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
 import javax.imageio.stream.ImageInputStream;
 import javax.imageio.metadata.IIOMetadata;
 import javax.imageio.metadata.IIOMetadataNode;
-import javax.imageio.ImageIO;
 
 import java.awt.AlphaComposite;
 import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
 import java.io.InputStream;
 import java.util.Iterator;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class IntroScreen extends Screen {
 
@@ -40,6 +43,19 @@ public class IntroScreen extends Screen {
             "intro8.gif"
     };
 
+    private final int[] pixelBuffer =
+            new int[GIF_WIDTH * GIF_HEIGHT];
+
+    private final ExecutorService gifLoader =
+            Executors.newSingleThreadExecutor(runnable -> {
+                Thread thread = new Thread(
+                        runnable,
+                        "IntroAnim-GIF-Loader"
+                );
+                thread.setDaemon(true);
+                return thread;
+            });
+
     private int currentGif = 0;
 
     private GifSequence gif;
@@ -48,13 +64,14 @@ public class IntroScreen extends Screen {
 
     private ResourceLocation textureLocation;
 
-    private final int[] pixelBuffer =
-            new int[GIF_WIDTH * GIF_HEIGHT];
+    private CompletableFuture<PreparedGif> loadingFuture;
 
     private long nextFrameTime = 0;
 
     private boolean finished = false;
     private boolean initialized = false;
+
+    private volatile boolean disposed = false;
 
     public IntroScreen() {
         super(Component.empty());
@@ -89,15 +106,13 @@ public class IntroScreen extends Screen {
                     .getTextureManager()
                     .register(textureLocation, dynamicTexture);
 
-            currentGif = 0;
-
-            openNextGif();
-
             IntroAnimMod.playIntroSound();
+
+            stopMinecraftMusic();
 
             nextFrameTime = System.nanoTime();
 
-            stopMinecraftMusic();
+            requestNextGif();
 
         } catch (Exception e) {
             e.printStackTrace();
@@ -125,46 +140,163 @@ public class IntroScreen extends Screen {
         }
     }
 
-    private void openNextGif() throws Exception {
+    private void requestNextGif() {
 
-        closeCurrentGif();
-
-        if (currentGif >= GIF_FILES.length) {
-            finishIntro();
+        if (disposed || finished || loadingFuture != null) {
             return;
         }
 
-        String fileName = GIF_FILES[currentGif];
+        if (currentGif >= GIF_FILES.length) {
+            return;
+        }
 
-        ResourceLocation location = new ResourceLocation(
-                IntroAnimMod.MODID,
-                "textures/" + fileName
-        );
+        String fileName = GIF_FILES[currentGif++];
 
-        Resource resource = Minecraft.getInstance()
-                .getResourceManager()
-                .getResource(location)
-                .orElseThrow(() ->
-                        new IllegalStateException(
-                                "GIF not found: " + fileName
-                        )
-                );
+        try {
+            ResourceLocation location = new ResourceLocation(
+                    IntroAnimMod.MODID,
+                    "textures/" + fileName
+            );
 
-        InputStream input = resource.open();
+            Resource resource = Minecraft.getInstance()
+                    .getResourceManager()
+                    .getResource(location)
+                    .orElseThrow(() ->
+                            new IllegalStateException(
+                                    "GIF not found: " + fileName
+                            )
+                    );
 
-        gif = new GifSequence(input);
+            loadingFuture = CompletableFuture.supplyAsync(() -> {
 
-        currentGif++;
+                GifSequence sequence = null;
+
+                try {
+                    if (disposed) {
+                        return null;
+                    }
+
+                    InputStream input = resource.open();
+
+                    sequence = new GifSequence(input);
+
+                    BufferedImage firstFrame =
+                            sequence.nextFrame();
+
+                    if (firstFrame == null) {
+                        throw new IllegalStateException(
+                                "GIF contains no frames: " + fileName
+                        );
+                    }
+
+                    PreparedGif prepared = new PreparedGif(
+                            sequence,
+                            firstFrame,
+                            sequence.getLastDelay()
+                    );
+
+                    if (disposed) {
+                        prepared.close();
+                        return null;
+                    }
+
+                    sequence = null;
+
+                    return prepared;
+
+                } catch (Exception e) {
+
+                    if (sequence != null) {
+                        try {
+                            sequence.close();
+                        } catch (Exception ignored) {
+                        }
+                    }
+
+                    throw new RuntimeException(
+                            "Failed to load GIF: " + fileName,
+                            e
+                    );
+                }
+
+            }, gifLoader);
+
+        } catch (Exception e) {
+            e.printStackTrace();
+            finishIntro();
+        }
+    }
+
+    private PreparedGif takePreparedGif() {
+
+        if (loadingFuture == null || !loadingFuture.isDone()) {
+            return null;
+        }
+
+        CompletableFuture<PreparedGif> completed = loadingFuture;
+
+        loadingFuture = null;
+
+        try {
+            PreparedGif prepared = completed.join();
+
+            if (prepared == null || disposed || finished) {
+                if (prepared != null) {
+                    prepared.close();
+                }
+                return null;
+            }
+
+            return prepared;
+
+        } catch (Exception e) {
+            e.printStackTrace();
+            finishIntro();
+            return null;
+        }
+    }
+
+    private void startPreparedGif(PreparedGif prepared) {
+
+        if (prepared == null) {
+            return;
+        }
+
+        gif = prepared.sequence;
+
+        uploadFrame(prepared.firstFrame);
+
+        nextFrameTime =
+                System.nanoTime()
+                + Math.max(10, prepared.delay) * 1_000_000L;
+
+        requestNextGif();
     }
 
     private void updateFrame() {
 
-        if (finished || gif == null) {
+        if (finished || disposed) {
             return;
         }
 
         try {
+
             long now = System.nanoTime();
+
+            if (gif == null) {
+
+                PreparedGif prepared = takePreparedGif();
+
+                if (prepared != null) {
+                    startPreparedGif(prepared);
+                }
+
+                return;
+            }
+
+            if (now < nextFrameTime) {
+                return;
+            }
 
             BufferedImage latestFrame = null;
 
@@ -174,9 +306,18 @@ public class IntroScreen extends Screen {
                 BufferedImage frame = gif.nextFrame();
 
                 if (frame == null) {
-                    openNextGif();
-                    now = System.nanoTime();
-                    continue;
+
+                    closeCurrentGif();
+
+                    PreparedGif prepared = takePreparedGif();
+
+                    if (prepared == null) {
+                        return;
+                    }
+
+                    startPreparedGif(prepared);
+
+                    return;
                 }
 
                 latestFrame = frame;
@@ -203,8 +344,7 @@ public class IntroScreen extends Screen {
 
     private void uploadFrame(BufferedImage frame) {
 
-        if (dynamicTexture == null) {
-            finishIntro();
+        if (dynamicTexture == null || disposed) {
             return;
         }
 
@@ -311,6 +451,33 @@ public class IntroScreen extends Screen {
         }
     }
 
+    private void stopLoader() {
+
+        disposed = true;
+
+        if (loadingFuture != null) {
+
+            CompletableFuture<PreparedGif> future =
+                    loadingFuture;
+
+            loadingFuture = null;
+
+            if (future.isDone() && !future.isCompletedExceptionally()
+                    && !future.isCancelled()) {
+
+                PreparedGif prepared = future.getNow(null);
+
+                if (prepared != null) {
+                    prepared.close();
+                }
+            }
+
+            future.cancel(true);
+        }
+
+        gifLoader.shutdownNow();
+    }
+
     @Override
     public boolean shouldCloseOnEsc() {
         return true;
@@ -326,6 +493,8 @@ public class IntroScreen extends Screen {
 
         super.removed();
 
+        stopLoader();
+
         closeCurrentGif();
 
         if (dynamicTexture != null) {
@@ -338,6 +507,31 @@ public class IntroScreen extends Screen {
 
             dynamicTexture = null;
             textureLocation = null;
+        }
+    }
+
+    private static class PreparedGif {
+
+        private final GifSequence sequence;
+        private final BufferedImage firstFrame;
+        private final int delay;
+
+        private PreparedGif(
+                GifSequence sequence,
+                BufferedImage firstFrame,
+                int delay
+        ) {
+            this.sequence = sequence;
+            this.firstFrame = firstFrame;
+            this.delay = delay;
+        }
+
+        private void close() {
+            try {
+                sequence.close();
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
         }
     }
 
