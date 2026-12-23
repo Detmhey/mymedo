@@ -186,53 +186,40 @@ public class IntroScreen extends Screen {
         dynamicTexture.upload();
     }
 
-    @Override
-    public void render(
-            GuiGraphics graphics,
-            int mouseX,
-            int mouseY,
-            float partialTick
-    ) {
+ 
+@Override
+public void render(
+        GuiGraphics graphics,
+        int mouseX,
+        int mouseY,
+        float partialTick
+) {
+    updateFrame();
 
-        updateFrame();
+    // Чёрный фон.
+    graphics.fill(
+            0,
+            0,
+            this.width,
+            this.height,
+            0xFF000000
+    );
 
-        // Чёрный фон на случай, если изображение не занимает весь экран.
-        graphics.fill(
+    // Растягиваем GIF на весь экран.
+    if (dynamicTexture != null && textureLocation != null) {
+        graphics.blit(
+                textureLocation,
                 0,
                 0,
-                width,
-                height,
-                0xFF000000
+                0.0F,
+                0.0F,
+                this.width,
+                this.height,
+                GIF_WIDTH,
+                GIF_HEIGHT
         );
-
-        if (dynamicTexture != null && textureLocation != null) {
-
-            // Сохраняем пропорции 16:9 и размещаем GIF по центру.
-            float scale = Math.min(
-                    (float) width / GIF_WIDTH,
-                    (float) height / GIF_HEIGHT
-            );
-
-            int drawWidth = Math.round(GIF_WIDTH * scale);
-            int drawHeight = Math.round(GIF_HEIGHT * scale);
-
-            int x = (width - drawWidth) / 2;
-            int y = (height - drawHeight) / 2;
-
-            graphics.blit(
-                    textureLocation,
-                    x,
-                    y,
-                    0.0F,
-                    0.0F,
-                    drawWidth,
-                    drawHeight,
-                    GIF_WIDTH,
-                    GIF_HEIGHT
-            );
-        }
     }
-
+}
     private void finishIntro() {
 
         if (finished) {
