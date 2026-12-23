@@ -12,7 +12,6 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.Resource;
 import net.minecraft.sounds.SoundSource;
 
-import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
 import javax.imageio.stream.ImageInputStream;
 import javax.imageio.metadata.IIOMetadata;
@@ -48,11 +47,10 @@ public class IntroScreen extends Screen {
 
     private ResourceLocation textureLocation;
 
+    // Общая временная шкала всей заставки.
     private long nextFrameTime = 0;
 
     private boolean finished = false;
-
-    // Защита от повторного запуска заставки.
     private boolean initialized = false;
 
     public IntroScreen() {
@@ -62,7 +60,6 @@ public class IntroScreen extends Screen {
     @Override
     protected void init() {
         super.init();
-
 
         if (initialized || finished) {
             return;
@@ -89,9 +86,15 @@ public class IntroScreen extends Screen {
                     .register(textureLocation, dynamicTexture);
 
             currentGif = 0;
+
+            // Сначала загружаем первую GIF.
             openNextGif();
 
+            // Запускаем музыку.
             IntroAnimMod.playIntroSound();
+
+            // Начало общей временной шкалы.
+            nextFrameTime = System.nanoTime();
 
             stopMinecraftMusic();
 
@@ -101,13 +104,14 @@ public class IntroScreen extends Screen {
         }
     }
 
-
+    // ==================================================
+    // ОСТАНОВКА МУЗЫКИ MINECRAFT
+    // ==================================================
 
     private void stopMinecraftMusic() {
         Minecraft mc = Minecraft.getInstance();
 
         mc.getMusicManager().stopPlaying();
-
 
         mc.getSoundManager().stop(
                 null,
@@ -120,12 +124,13 @@ public class IntroScreen extends Screen {
         super.tick();
 
         if (!finished) {
-
             stopMinecraftMusic();
         }
     }
 
-
+    // ==================================================
+    // ОТКРЫТИЕ СЛЕДУЮЩЕЙ GIF
+    // ==================================================
 
     private void openNextGif() throws Exception {
 
@@ -158,9 +163,14 @@ public class IntroScreen extends Screen {
 
         currentGif++;
 
-        nextFrameTime = 0;
+        // ВАЖНО:
+        // Не сбрасываем nextFrameTime.
+        // Вся заставка использует одну временную шкалу.
     }
 
+    // ==================================================
+    // СИНХРОНИЗИРОВАННОЕ ВОСПРОИЗВЕДЕНИЕ
+    // ==================================================
 
     private void updateFrame() {
 
@@ -168,25 +178,42 @@ public class IntroScreen extends Screen {
             return;
         }
 
-        long now = System.nanoTime();
-
-        if (now < nextFrameTime) {
-            return;
-        }
-
         try {
-            BufferedImage frame = gif.nextFrame();
 
-            if (frame == null) {
-                openNextGif();
-                return;
+            long now = System.nanoTime();
+
+            // Обрабатываем все кадры, которые уже должны
+            // были появиться по временной шкале.
+            //
+            // Это предотвращает накопление задержек.
+            while (!finished && gif != null
+                    && now >= nextFrameTime) {
+
+                BufferedImage frame = gif.nextFrame();
+
+                // Текущая GIF закончилась.
+                if (frame == null) {
+                    openNextGif();
+                    continue;
+                }
+
+                // Показываем актуальный кадр.
+                uploadFrame(frame);
+
+                // Настоящая задержка текущего кадра.
+                long delay = gif.getLastDelay();
+
+                // GIF хранит время в сотых долях секунды.
+                // Нулевая задержка обрабатывается как 10 мс.
+                delay = Math.max(10, delay);
+
+                // Следующий кадр рассчитывается от
+                // предыдущего запланированного момента,
+                // а не от фактического времени обработки.
+                nextFrameTime += delay * 1_000_000L;
+
+                now = System.nanoTime();
             }
-
-            uploadFrame(frame);
-
-            long delay = Math.max(20, gif.getLastDelay());
-
-            nextFrameTime = now + delay * 1_000_000L;
 
         } catch (Exception e) {
             e.printStackTrace();
@@ -194,7 +221,9 @@ public class IntroScreen extends Screen {
         }
     }
 
-
+    // ==================================================
+    // ЗАГРУЗКА КАДРА
+    // ==================================================
 
     private void uploadFrame(BufferedImage frame) {
 
@@ -233,7 +262,9 @@ public class IntroScreen extends Screen {
         dynamicTexture.upload();
     }
 
-
+    // ==================================================
+    // ОТОБРАЖЕНИЕ
+    // ==================================================
 
     @Override
     public void render(
@@ -275,6 +306,9 @@ public class IntroScreen extends Screen {
         }
     }
 
+    // ==================================================
+    // ЗАВЕРШЕНИЕ
+    // ==================================================
 
     private void finishIntro() {
 
@@ -293,11 +327,14 @@ public class IntroScreen extends Screen {
         );
     }
 
-
+    // ==================================================
+    // ЗАКРЫТИЕ GIF
+    // ==================================================
 
     private void closeCurrentGif() {
 
         if (gif != null) {
+
             try {
                 gif.close();
             } catch (Exception e) {
@@ -318,7 +355,9 @@ public class IntroScreen extends Screen {
         finishIntro();
     }
 
-
+    // ==================================================
+    // ОСВОБОЖДЕНИЕ ТЕКСТУРЫ
+    // ==================================================
 
     @Override
     public void removed() {
@@ -340,6 +379,9 @@ public class IntroScreen extends Screen {
         }
     }
 
+    // ==================================================
+    // GIF DECODER
+    // ==================================================
 
     private static class GifSequence {
 
@@ -350,7 +392,7 @@ public class IntroScreen extends Screen {
         private final int frameCount;
 
         private int frameIndex = 0;
-        private int lastDelay = 33;
+        private int lastDelay = 10;
 
         private String previousDisposal = "none";
 
@@ -365,7 +407,8 @@ public class IntroScreen extends Screen {
 
             this.input = input;
 
-            imageInput = ImageIO.createImageInputStream(input);
+            imageInput = javax.imageio.ImageIO
+                    .createImageInputStream(input);
 
             if (imageInput == null) {
                 input.close();
@@ -376,7 +419,8 @@ public class IntroScreen extends Screen {
             }
 
             Iterator<ImageReader> readers =
-                    ImageIO.getImageReaders(imageInput);
+                    javax.imageio.ImageIO
+                            .getImageReaders(imageInput);
 
             if (!readers.hasNext()) {
                 imageInput.close();
@@ -443,10 +487,12 @@ public class IntroScreen extends Screen {
             int delay = getInt(
                     control,
                     "delayTime",
-                    3
+                    1
             );
 
-            lastDelay = Math.max(20, delay * 10);
+            // GIF delayTime хранится в сотых долях секунды.
+            // 1 = 10 мс.
+            lastDelay = Math.max(1, delay) * 10;
 
             String disposal = getString(
                     control,
