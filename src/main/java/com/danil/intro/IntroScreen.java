@@ -76,10 +76,8 @@ public class IntroScreen extends Screen {
                     .getTextureManager()
                     .register(textureLocation, dynamicTexture);
 
-            // Открываем первый GIF.
             openNextGif();
 
-            // Музыка запускается только один раз.
             IntroAnimMod.playIntroSound();
 
         } catch (Exception e) {
@@ -117,7 +115,6 @@ public class IntroScreen extends Screen {
 
         currentGif++;
 
-        // Первый кадр нового GIF показываем сразу.
         nextFrameTime = 0;
     }
 
@@ -172,7 +169,6 @@ public class IntroScreen extends Screen {
                 int g = (argb >>> 8) & 255;
                 int b = argb & 255;
 
-                // NativeImage использует порядок ABGR.
                 int abgr =
                         (a << 24) |
                         (b << 16) |
@@ -187,6 +183,7 @@ public class IntroScreen extends Screen {
     }
 
  
+
 @Override
 public void render(
         GuiGraphics graphics,
@@ -194,9 +191,10 @@ public void render(
         int mouseY,
         float partialTick
 ) {
+
     updateFrame();
 
-    // Чёрный фон.
+
     graphics.fill(
             0,
             0,
@@ -205,48 +203,23 @@ public void render(
             0xFF000000
     );
 
-    // Растягиваем GIF на весь экран.
+
     if (dynamicTexture != null && textureLocation != null) {
         graphics.blit(
                 textureLocation,
                 0,
                 0,
-                0.0F,
-                0.0F,
                 this.width,
                 this.height,
+                0,
+                0,
+                GIF_WIDTH,
+                GIF_HEIGHT,
                 GIF_WIDTH,
                 GIF_HEIGHT
         );
     }
 }
-    private void finishIntro() {
-
-        if (finished) {
-            return;
-        }
-
-        finished = true;
-
-        IntroAnimMod.stopIntroSound();
-
-        closeCurrentGif();
-
-        Minecraft.getInstance().setScreen(new TitleScreen());
-    }
-
-    private void closeCurrentGif() {
-
-        if (gif != null) {
-            try {
-                gif.close();
-            } catch (Exception e) {
-                e.printStackTrace();
-            }
-
-            gif = null;
-        }
-    }
 
     @Override
     public boolean shouldCloseOnEsc() {
@@ -273,9 +246,7 @@ public void render(
         }
     }
 
-    // --------------------------------------------------
-    // GIF DECODER
-    // --------------------------------------------------
+
 
     private static class GifSequence {
 
@@ -344,7 +315,6 @@ public void render(
                 return null;
             }
 
-            // Применяем способ очистки предыдущего кадра.
             applyPreviousDisposal();
 
             BufferedImage frame = reader.read(frameIndex);
@@ -389,8 +359,6 @@ public void render(
                     "none"
             );
 
-            // Сохраняем изображение до текущего кадра,
-            // если GIF требует restoreToPrevious.
             BufferedImage snapshot = null;
 
             if ("restoreToPrevious".equals(disposal)) {
