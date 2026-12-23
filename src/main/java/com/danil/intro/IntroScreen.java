@@ -63,9 +63,7 @@ public class IntroScreen extends Screen {
     protected void init() {
         super.init();
 
-        // Minecraft может повторно вызвать init()
-        // при изменении размера окна.
-        // Не открываем следующую GIF и не запускаем звук заново.
+
         if (initialized || finished) {
             return;
         }
@@ -90,11 +88,9 @@ public class IntroScreen extends Screen {
                     .getTextureManager()
                     .register(textureLocation, dynamicTexture);
 
-            // Всегда начинаем с intro1.gif.
             currentGif = 0;
             openNextGif();
 
-            // Запускаем звук только один раз.
             IntroAnimMod.playIntroSound();
 
             stopMinecraftMusic();
@@ -105,18 +101,14 @@ public class IntroScreen extends Screen {
         }
     }
 
-    // ==================================================
-    // ОСТАНОВКА МУЗЫКИ MINECRAFT
-    // ==================================================
+
 
     private void stopMinecraftMusic() {
         Minecraft mc = Minecraft.getInstance();
 
-        // Останавливаем стандартную музыку Minecraft.
         mc.getMusicManager().stopPlaying();
 
-        // Останавливаем все звуки категории MUSIC.
-        // Звук заставки не должен иметь эту категорию.
+
         mc.getSoundManager().stop(
                 null,
                 SoundSource.MUSIC
@@ -128,15 +120,12 @@ public class IntroScreen extends Screen {
         super.tick();
 
         if (!finished) {
-            // Не позволяем Minecraft снова включить
-            // фоновую музыку во время заставки.
+
             stopMinecraftMusic();
         }
     }
 
-    // ==================================================
-    // ПЕРЕКЛЮЧЕНИЕ GIF
-    // ==================================================
+
 
     private void openNextGif() throws Exception {
 
@@ -169,13 +158,9 @@ public class IntroScreen extends Screen {
 
         currentGif++;
 
-        // Первый кадр GIF показывается сразу.
         nextFrameTime = 0;
     }
 
-    // ==================================================
-    // ОБНОВЛЕНИЕ КАДРОВ
-    // ==================================================
 
     private void updateFrame() {
 
@@ -209,9 +194,7 @@ public class IntroScreen extends Screen {
         }
     }
 
-    // ==================================================
-    // ЗАГРУЗКА КАДРА В ТЕКСТУРУ
-    // ==================================================
+
 
     private void uploadFrame(BufferedImage frame) {
 
@@ -250,9 +233,7 @@ public class IntroScreen extends Screen {
         dynamicTexture.upload();
     }
 
-    // ==================================================
-    // ОТОБРАЖЕНИЕ
-    // ==================================================
+
 
     @Override
     public void render(
@@ -264,7 +245,6 @@ public class IntroScreen extends Screen {
 
         updateFrame();
 
-        // Дополнительная защита от фоновой музыки.
         if (!finished) {
             stopMinecraftMusic();
         }
@@ -295,9 +275,6 @@ public class IntroScreen extends Screen {
         }
     }
 
-    // ==================================================
-    // ЗАВЕРШЕНИЕ ЗАСТАВКИ
-    // ==================================================
 
     private void finishIntro() {
 
@@ -316,9 +293,7 @@ public class IntroScreen extends Screen {
         );
     }
 
-    // ==================================================
-    // ЗАКРЫТИЕ GIF
-    // ==================================================
+
 
     private void closeCurrentGif() {
 
@@ -343,9 +318,7 @@ public class IntroScreen extends Screen {
         finishIntro();
     }
 
-    // ==================================================
-    // ОСВОБОЖДЕНИЕ ТЕКСТУРЫ
-    // ==================================================
+
 
     @Override
     public void removed() {
@@ -367,9 +340,6 @@ public class IntroScreen extends Screen {
         }
     }
 
-    // ==================================================
-    // ДЕКОДЕР GIF
-    // ==================================================
 
     private static class GifSequence {
 
