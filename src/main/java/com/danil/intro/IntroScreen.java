@@ -184,6 +184,7 @@ public class IntroScreen extends Screen {
 
  
 
+
 @Override
 public void render(
         GuiGraphics graphics,
@@ -191,9 +192,7 @@ public void render(
         int mouseY,
         float partialTick
 ) {
-
     updateFrame();
-
 
     graphics.fill(
             0,
@@ -203,7 +202,6 @@ public void render(
             0xFF000000
     );
 
-
     if (dynamicTexture != null && textureLocation != null) {
         graphics.blit(
                 textureLocation,
@@ -211,8 +209,8 @@ public void render(
                 0,
                 this.width,
                 this.height,
-                0,
-                0,
+                0.0F,
+                0.0F,
                 GIF_WIDTH,
                 GIF_HEIGHT,
                 GIF_WIDTH,
