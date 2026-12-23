@@ -16,6 +16,7 @@ import javax.imageio.ImageReader;
 import javax.imageio.stream.ImageInputStream;
 import javax.imageio.metadata.IIOMetadata;
 import javax.imageio.metadata.IIOMetadataNode;
+import javax.imageio.ImageIO;
 
 import java.awt.AlphaComposite;
 import java.awt.Graphics2D;
@@ -47,7 +48,9 @@ public class IntroScreen extends Screen {
 
     private ResourceLocation textureLocation;
 
-    // Общая временная шкала всей заставки.
+    private final int[] pixelBuffer =
+            new int[GIF_WIDTH * GIF_HEIGHT];
+
     private long nextFrameTime = 0;
 
     private boolean finished = false;
@@ -80,6 +83,7 @@ public class IntroScreen extends Screen {
             );
 
             dynamicTexture = new DynamicTexture(image);
+            dynamicTexture.setFilter(true, false);
 
             Minecraft.getInstance()
                     .getTextureManager()
@@ -87,13 +91,10 @@ public class IntroScreen extends Screen {
 
             currentGif = 0;
 
-            // Сначала загружаем первую GIF.
             openNextGif();
 
-            // Запускаем музыку.
             IntroAnimMod.playIntroSound();
 
-            // Начало общей временной шкалы.
             nextFrameTime = System.nanoTime();
 
             stopMinecraftMusic();
@@ -103,10 +104,6 @@ public class IntroScreen extends Screen {
             finishIntro();
         }
     }
-
-    // ==================================================
-    // ОСТАНОВКА МУЗЫКИ MINECRAFT
-    // ==================================================
 
     private void stopMinecraftMusic() {
         Minecraft mc = Minecraft.getInstance();
@@ -127,10 +124,6 @@ public class IntroScreen extends Screen {
             stopMinecraftMusic();
         }
     }
-
-    // ==================================================
-    // ОТКРЫТИЕ СЛЕДУЮЩЕЙ GIF
-    // ==================================================
 
     private void openNextGif() throws Exception {
 
@@ -162,15 +155,7 @@ public class IntroScreen extends Screen {
         gif = new GifSequence(input);
 
         currentGif++;
-
-        // ВАЖНО:
-        // Не сбрасываем nextFrameTime.
-        // Вся заставка использует одну временную шкалу.
     }
-
-    // ==================================================
-    // СИНХРОНИЗИРОВАННОЕ ВОСПРОИЗВЕДЕНИЕ
-    // ==================================================
 
     private void updateFrame() {
 
@@ -179,40 +164,35 @@ public class IntroScreen extends Screen {
         }
 
         try {
-
             long now = System.nanoTime();
 
-            // Обрабатываем все кадры, которые уже должны
-            // были появиться по временной шкале.
-            //
-            // Это предотвращает накопление задержек.
+            BufferedImage latestFrame = null;
+
             while (!finished && gif != null
                     && now >= nextFrameTime) {
 
                 BufferedImage frame = gif.nextFrame();
 
-                // Текущая GIF закончилась.
                 if (frame == null) {
                     openNextGif();
+                    now = System.nanoTime();
                     continue;
                 }
 
-                // Показываем актуальный кадр.
-                uploadFrame(frame);
+                latestFrame = frame;
 
-                // Настоящая задержка текущего кадра.
-                long delay = gif.getLastDelay();
+                long delay = Math.max(
+                        10,
+                        gif.getLastDelay()
+                );
 
-                // GIF хранит время в сотых долях секунды.
-                // Нулевая задержка обрабатывается как 10 мс.
-                delay = Math.max(10, delay);
-
-                // Следующий кадр рассчитывается от
-                // предыдущего запланированного момента,
-                // а не от фактического времени обработки.
                 nextFrameTime += delay * 1_000_000L;
 
                 now = System.nanoTime();
+            }
+
+            if (latestFrame != null && !finished) {
+                uploadFrame(latestFrame);
             }
 
         } catch (Exception e) {
@@ -220,10 +200,6 @@ public class IntroScreen extends Screen {
             finishIntro();
         }
     }
-
-    // ==================================================
-    // ЗАГРУЗКА КАДРА
-    // ==================================================
 
     private void uploadFrame(BufferedImage frame) {
 
@@ -239,21 +215,27 @@ public class IntroScreen extends Screen {
             return;
         }
 
+        frame.getRGB(
+                0,
+                0,
+                GIF_WIDTH,
+                GIF_HEIGHT,
+                pixelBuffer,
+                0,
+                GIF_WIDTH
+        );
+
+        int index = 0;
+
         for (int y = 0; y < GIF_HEIGHT; y++) {
             for (int x = 0; x < GIF_WIDTH; x++) {
 
-                int argb = frame.getRGB(x, y);
-
-                int a = (argb >>> 24) & 255;
-                int r = (argb >>> 16) & 255;
-                int g = (argb >>> 8) & 255;
-                int b = argb & 255;
+                int argb = pixelBuffer[index++];
 
                 int abgr =
-                        (a << 24) |
-                        (b << 16) |
-                        (g << 8) |
-                        r;
+                        (argb & 0xFF00FF00)
+                        | ((argb & 0x00FF0000) >>> 16)
+                        | ((argb & 0x000000FF) << 16);
 
                 pixels.setPixelRGBA(x, y, abgr);
             }
@@ -261,10 +243,6 @@ public class IntroScreen extends Screen {
 
         dynamicTexture.upload();
     }
-
-    // ==================================================
-    // ОТОБРАЖЕНИЕ
-    // ==================================================
 
     @Override
     public void render(
@@ -275,10 +253,6 @@ public class IntroScreen extends Screen {
     ) {
 
         updateFrame();
-
-        if (!finished) {
-            stopMinecraftMusic();
-        }
 
         graphics.fill(
                 0,
@@ -306,10 +280,6 @@ public class IntroScreen extends Screen {
         }
     }
 
-    // ==================================================
-    // ЗАВЕРШЕНИЕ
-    // ==================================================
-
     private void finishIntro() {
 
         if (finished) {
@@ -326,10 +296,6 @@ public class IntroScreen extends Screen {
                 new TitleScreen()
         );
     }
-
-    // ==================================================
-    // ЗАКРЫТИЕ GIF
-    // ==================================================
 
     private void closeCurrentGif() {
 
@@ -355,10 +321,6 @@ public class IntroScreen extends Screen {
         finishIntro();
     }
 
-    // ==================================================
-    // ОСВОБОЖДЕНИЕ ТЕКСТУРЫ
-    // ==================================================
-
     @Override
     public void removed() {
 
@@ -378,10 +340,6 @@ public class IntroScreen extends Screen {
             textureLocation = null;
         }
     }
-
-    // ==================================================
-    // GIF DECODER
-    // ==================================================
 
     private static class GifSequence {
 
@@ -407,8 +365,7 @@ public class IntroScreen extends Screen {
 
             this.input = input;
 
-            imageInput = javax.imageio.ImageIO
-                    .createImageInputStream(input);
+            imageInput = ImageIO.createImageInputStream(input);
 
             if (imageInput == null) {
                 input.close();
@@ -419,8 +376,7 @@ public class IntroScreen extends Screen {
             }
 
             Iterator<ImageReader> readers =
-                    javax.imageio.ImageIO
-                            .getImageReaders(imageInput);
+                    ImageIO.getImageReaders(imageInput);
 
             if (!readers.hasNext()) {
                 imageInput.close();
@@ -490,8 +446,6 @@ public class IntroScreen extends Screen {
                     1
             );
 
-            // GIF delayTime хранится в сотых долях секунды.
-            // 1 = 10 мс.
             lastDelay = Math.max(1, delay) * 10;
 
             String disposal = getString(
@@ -525,7 +479,7 @@ public class IntroScreen extends Screen {
 
             frameIndex++;
 
-            return copyImage(canvas);
+            return canvas;
         }
 
         private void applyPreviousDisposal() {
@@ -557,6 +511,8 @@ public class IntroScreen extends Screen {
                         0,
                         null
                 );
+
+                previousSnapshot = null;
             }
 
             g.dispose();
