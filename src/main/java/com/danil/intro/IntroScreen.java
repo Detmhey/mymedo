@@ -29,8 +29,8 @@ import java.util.concurrent.Executors;
 
 public class IntroScreen extends Screen {
 
-    private static final int GIF_WIDTH = 800;
-    private static final int GIF_HEIGHT = 450;
+    private static final int GIF_WIDTH = 1920;
+    private static final int GIF_HEIGHT = 1080;
 
     private static final String[] GIF_FILES = {
             "intro1.gif",
@@ -70,6 +70,7 @@ public class IntroScreen extends Screen {
 
     private boolean finished = false;
     private boolean initialized = false;
+    private boolean playbackStarted = false;
 
     private volatile boolean disposed = false;
 
@@ -106,13 +107,11 @@ public class IntroScreen extends Screen {
                     .getTextureManager()
                     .register(textureLocation, dynamicTexture);
 
-            IntroAnimMod.playIntroSound();
+            // Сначала загружаем первую GIF в фоне.
+            // Звук запустится только после готовности первого кадра.
+            requestNextGif();
 
             stopMinecraftMusic();
-
-            nextFrameTime = System.nanoTime();
-
-            requestNextGif();
 
         } catch (Exception e) {
             e.printStackTrace();
@@ -258,18 +257,34 @@ public class IntroScreen extends Screen {
 
     private void startPreparedGif(PreparedGif prepared) {
 
-        if (prepared == null) {
+        if (prepared == null || disposed || finished) {
+            if (prepared != null) {
+                prepared.close();
+            }
             return;
         }
 
         gif = prepared.sequence;
 
+        // Первый кадр каждой GIF показывается сразу.
         uploadFrame(prepared.firstFrame);
 
-        nextFrameTime =
-                System.nanoTime()
-                + Math.max(10, prepared.delay) * 1_000_000L;
+        long delayNanos = Math.max(10, prepared.delay) * 1_000_000L;
 
+        if (!playbackStarted) {
+            // Общая временная шкала начинается только тогда,
+            // когда первый кадр уже готов к показу.
+            playbackStarted = true;
+            stopMinecraftMusic();
+            IntroAnimMod.playIntroSound();
+            nextFrameTime = System.nanoTime() + delayNanos;
+        } else {
+            // Не сбрасываем таймер на границах GIF:
+            // это предотвращает накопление рассинхронизации.
+            nextFrameTime += delayNanos;
+        }
+
+        // Пока текущая GIF проигрывается, следующая готовится в фоне.
         requestNextGif();
     }
 
@@ -280,17 +295,20 @@ public class IntroScreen extends Screen {
         }
 
         try {
-
             long now = System.nanoTime();
 
+            // gif == null означает либо начальную загрузку,
+            // либо ожидание уже запрошенной следующей GIF.
             if (gif == null) {
+                if (currentGif >= GIF_FILES.length && loadingFuture == null) {
+                    finishIntro();
+                    return;
+                }
 
                 PreparedGif prepared = takePreparedGif();
-
                 if (prepared != null) {
                     startPreparedGif(prepared);
                 }
-
                 return;
             }
 
@@ -300,33 +318,37 @@ public class IntroScreen extends Screen {
 
             BufferedImage latestFrame = null;
 
-            while (!finished && gif != null
-                    && now >= nextFrameTime) {
+            while (!finished && gif != null && now >= nextFrameTime) {
 
                 BufferedImage frame = gif.nextFrame();
 
                 if (frame == null) {
-
                     closeCurrentGif();
 
-                    PreparedGif prepared = takePreparedGif();
+                    // Все восемь GIF завершены.
+                    if (currentGif >= GIF_FILES.length && loadingFuture == null) {
+                        finishIntro();
+                        return;
+                    }
 
+                    // Следующая GIF уже загружается в фоне.
+                    // Если она ещё не готова, ждём её, не сдвигая
+                    // nextFrameTime и не перезапуская аудио.
+                    PreparedGif prepared = takePreparedGif();
                     if (prepared == null) {
                         return;
                     }
 
                     startPreparedGif(prepared);
 
-                    return;
+                    // Продолжаем цикл по прежней временной шкале.
+                    now = System.nanoTime();
+                    continue;
                 }
 
                 latestFrame = frame;
 
-                long delay = Math.max(
-                        10,
-                        gif.getLastDelay()
-                );
-
+                long delay = Math.max(10, gif.getLastDelay());
                 nextFrameTime += delay * 1_000_000L;
 
                 now = System.nanoTime();
