@@ -29,8 +29,10 @@ import java.util.concurrent.Executors;
 
 public class IntroScreen extends Screen {
 
-    private static final int GIF_WIDTH = 800;
-    private static final int GIF_HEIGHT = 450;
+    // Размер Full HD GIF-файлов.
+    // Эти значения используются для canvas декодера, NativeImage и pixelBuffer.
+    private static final int GIF_WIDTH = 1920;
+    private static final int GIF_HEIGHT = 1080;
 
     private static final String[] GIF_FILES = {
             "intro1.gif",
