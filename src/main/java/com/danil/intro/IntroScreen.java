@@ -23,6 +23,8 @@ import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
 import java.io.InputStream;
 import java.util.Iterator;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -56,7 +58,9 @@ public class IntroScreen extends Screen {
                 return thread;
             });
 
-    private int currentGif = 0;
+    private int preparedGifIndex = 0;
+
+    private List<PreparedGif> preparedGifs;
 
     private GifSequence gif;
 
@@ -64,7 +68,7 @@ public class IntroScreen extends Screen {
 
     private ResourceLocation textureLocation;
 
-    private CompletableFuture<PreparedGif> loadingFuture;
+    private CompletableFuture<List<PreparedGif>> loadingFuture;
 
     private long nextFrameTime = 0;
 
@@ -107,11 +111,14 @@ public class IntroScreen extends Screen {
                     .getTextureManager()
                     .register(textureLocation, dynamicTexture);
 
-            // Сначала загружаем первую GIF в фоне.
-            // Звук запустится только после готовности первого кадра.
-            requestNextGif();
-
+            // Все восемь GIF готовятся в фоне.
+            // Музыка запустится только после подготовки первого кадра
+            // и установки его на экран.
             stopMinecraftMusic();
+            loadingFuture = CompletableFuture.supplyAsync(
+                    this::loadAllGifs,
+                    gifLoader
+            );
 
         } catch (Exception e) {
             e.printStackTrace();
@@ -139,224 +146,147 @@ public class IntroScreen extends Screen {
         }
     }
 
-    private void requestNextGif() {
-
-        if (disposed || finished || loadingFuture != null) {
-            return;
-        }
-
-        if (currentGif >= GIF_FILES.length) {
-            return;
-        }
-
-        String fileName = GIF_FILES[currentGif++];
+    /** Загружает и подготавливает все восемь GIF в фоновом потоке. */
+    private List<PreparedGif> loadAllGifs() {
+        List<PreparedGif> result = new ArrayList<>();
 
         try {
-            ResourceLocation location = new ResourceLocation(
-                    IntroAnimMod.MODID,
-                    "textures/" + fileName
-            );
+            for (String fileName : GIF_FILES) {
+                if (disposed || Thread.currentThread().isInterrupted()) {
+                    closePreparedList(result);
+                    return null;
+                }
 
-            Resource resource = Minecraft.getInstance()
-                    .getResourceManager()
-                    .getResource(location)
-                    .orElseThrow(() ->
-                            new IllegalStateException(
-                                    "GIF not found: " + fileName
-                            )
-                    );
+                ResourceLocation location = new ResourceLocation(
+                        IntroAnimMod.MODID,
+                        "textures/" + fileName
+                );
 
-            loadingFuture = CompletableFuture.supplyAsync(() -> {
+                Resource resource = Minecraft.getInstance()
+                        .getResourceManager()
+                        .getResource(location)
+                        .orElseThrow(() -> new IllegalStateException("GIF not found: " + fileName));
 
+                InputStream input = resource.open();
                 GifSequence sequence = null;
 
                 try {
-                    if (disposed) {
-                        return null;
-                    }
-
-                    InputStream input = resource.open();
-
                     sequence = new GifSequence(input);
-
-                    BufferedImage firstFrame =
-                            sequence.nextFrame();
+                    BufferedImage firstFrame = sequence.nextFrame();
 
                     if (firstFrame == null) {
-                        throw new IllegalStateException(
-                                "GIF contains no frames: " + fileName
-                        );
+                        throw new IllegalStateException("GIF contains no frames: " + fileName);
                     }
 
-                    PreparedGif prepared = new PreparedGif(
-                            sequence,
-                            firstFrame,
-                            sequence.getLastDelay()
-                    );
-
-                    if (disposed) {
-                        prepared.close();
-                        return null;
-                    }
-
-                    sequence = null;
-
-                    return prepared;
-
-                } catch (Exception e) {
-
+                    result.add(new PreparedGif(sequence, firstFrame, sequence.getLastDelay()));
+                    sequence = null; // потоком владеет PreparedGif/GifSequence
+                } finally {
                     if (sequence != null) {
-                        try {
-                            sequence.close();
-                        } catch (Exception ignored) {
-                        }
+                        try { sequence.close(); } catch (Exception ignored) { }
                     }
-
-                    throw new RuntimeException(
-                            "Failed to load GIF: " + fileName,
-                            e
-                    );
                 }
+            }
 
-            }, gifLoader);
-
-        } catch (Exception e) {
-            e.printStackTrace();
-            finishIntro();
-        }
-    }
-
-    private PreparedGif takePreparedGif() {
-
-        if (loadingFuture == null || !loadingFuture.isDone()) {
-            return null;
-        }
-
-        CompletableFuture<PreparedGif> completed = loadingFuture;
-
-        loadingFuture = null;
-
-        try {
-            PreparedGif prepared = completed.join();
-
-            if (prepared == null || disposed || finished) {
-                if (prepared != null) {
-                    prepared.close();
-                }
+            if (disposed) {
+                closePreparedList(result);
                 return null;
             }
-
-            return prepared;
+            return result;
 
         } catch (Exception e) {
-            e.printStackTrace();
-            finishIntro();
-            return null;
+            closePreparedList(result);
+            throw new RuntimeException("Failed to prepare intro GIFs", e);
         }
     }
 
-    private void startPreparedGif(PreparedGif prepared) {
+    private void closePreparedList(List<PreparedGif> list) {
+        if (list == null) return;
+        for (PreparedGif item : list) {
+            if (item != null) item.close();
+        }
+        list.clear();
+    }
 
-        if (prepared == null || disposed || finished) {
-            if (prepared != null) {
-                prepared.close();
+    private boolean takePreparedGifs() {
+        if (preparedGifs != null) return true;
+        if (loadingFuture == null || !loadingFuture.isDone()) return false;
+
+        try {
+            preparedGifs = loadingFuture.join();
+            loadingFuture = null;
+
+            if (preparedGifs == null || preparedGifs.isEmpty() || disposed || finished) {
+                finishIntro();
+                return false;
             }
+            return true;
+        } catch (Exception e) {
+            e.printStackTrace();
+            finishIntro();
+            return false;
+        }
+    }
+
+    private void startFirstGif() {
+        if (preparedGifs == null || preparedGifs.isEmpty()) {
+            finishIntro();
             return;
         }
 
-        gif = prepared.sequence;
+        PreparedGif first = preparedGifs.get(preparedGifIndex++);
+        gif = first.sequence;
+        uploadFrame(first.firstFrame);
 
-        // Первый кадр каждой GIF показывается сразу.
-        uploadFrame(prepared.firstFrame);
+        // Первый кадр уже установлен. Музыка запускается в том же клиентском вызове.
+        stopMinecraftMusic();
+        IntroAnimMod.playIntroSound();
+        playbackStarted = true;
 
-        long delayNanos = Math.max(10, prepared.delay) * 1_000_000L;
-
-        if (!playbackStarted) {
-            // Общая временная шкала начинается только тогда,
-            // когда первый кадр уже готов к показу.
-            playbackStarted = true;
-            stopMinecraftMusic();
-            IntroAnimMod.playIntroSound();
-            nextFrameTime = System.nanoTime() + delayNanos;
-        } else {
-            // Не сбрасываем таймер на границах GIF:
-            // это предотвращает накопление рассинхронизации.
-            nextFrameTime += delayNanos;
-        }
-
-        // Пока текущая GIF проигрывается, следующая готовится в фоне.
-        requestNextGif();
+        nextFrameTime = System.nanoTime()
+                + Math.max(10, first.delay) * 1_000_000L;
     }
 
     private void updateFrame() {
-
-        if (finished || disposed) {
-            return;
-        }
+        if (finished || disposed) return;
 
         try {
-            long now = System.nanoTime();
-
-            // gif == null означает либо начальную загрузку,
-            // либо ожидание уже запрошенной следующей GIF.
             if (gif == null) {
-                if (currentGif >= GIF_FILES.length && loadingFuture == null) {
-                    finishIntro();
-                    return;
-                }
-
-                PreparedGif prepared = takePreparedGif();
-                if (prepared != null) {
-                    startPreparedGif(prepared);
-                }
+                if (takePreparedGifs()) startFirstGif();
                 return;
             }
 
-            if (now < nextFrameTime) {
-                return;
-            }
+            long now = System.nanoTime();
+            if (now < nextFrameTime) return;
 
             BufferedImage latestFrame = null;
 
             while (!finished && gif != null && now >= nextFrameTime) {
-
                 BufferedImage frame = gif.nextFrame();
 
                 if (frame == null) {
                     closeCurrentGif();
 
-                    // Все восемь GIF завершены.
-                    if (currentGif >= GIF_FILES.length && loadingFuture == null) {
+                    if (preparedGifs == null || preparedGifIndex >= preparedGifs.size()) {
                         finishIntro();
                         return;
                     }
 
-                    // Следующая GIF уже загружается в фоне.
-                    // Если она ещё не готова, ждём её, не сдвигая
-                    // nextFrameTime и не перезапуская аудио.
-                    PreparedGif prepared = takePreparedGif();
-                    if (prepared == null) {
-                        return;
-                    }
+                    PreparedGif next = preparedGifs.get(preparedGifIndex++);
+                    gif = next.sequence;
+                    uploadFrame(next.firstFrame);
 
-                    startPreparedGif(prepared);
-
-                    // Продолжаем цикл по прежней временной шкале.
+                    // Продолжаем общую временную шкалу без паузы и сброса таймера.
+                    nextFrameTime += Math.max(10, next.delay) * 1_000_000L;
                     now = System.nanoTime();
                     continue;
                 }
 
                 latestFrame = frame;
-
-                long delay = Math.max(10, gif.getLastDelay());
-                nextFrameTime += delay * 1_000_000L;
-
+                nextFrameTime += Math.max(10, gif.getLastDelay()) * 1_000_000L;
                 now = System.nanoTime();
             }
 
-            if (latestFrame != null && !finished) {
-                uploadFrame(latestFrame);
-            }
+            if (latestFrame != null && !finished) uploadFrame(latestFrame);
 
         } catch (Exception e) {
             e.printStackTrace();
@@ -443,20 +373,14 @@ public class IntroScreen extends Screen {
     }
 
     private void finishIntro() {
-
-        if (finished) {
-            return;
-        }
-
+        if (finished) return;
         finished = true;
 
-        IntroAnimMod.stopIntroSound();
-
+        if (playbackStarted) IntroAnimMod.stopIntroSound();
         closeCurrentGif();
+        closeRemainingPreparedGifs();
 
-        Minecraft.getInstance().setScreen(
-                new TitleScreen()
-        );
+        Minecraft.getInstance().setScreen(new TitleScreen());
     }
 
     private void closeCurrentGif() {
@@ -473,25 +397,29 @@ public class IntroScreen extends Screen {
         }
     }
 
+    private void closeRemainingPreparedGifs() {
+        if (preparedGifs == null) return;
+        while (preparedGifIndex < preparedGifs.size()) {
+            PreparedGif item = preparedGifs.get(preparedGifIndex++);
+            if (item != null && item.sequence != gif) item.close();
+        }
+        preparedGifs = null;
+    }
+
     private void stopLoader() {
 
         disposed = true;
 
         if (loadingFuture != null) {
 
-            CompletableFuture<PreparedGif> future =
+            CompletableFuture<List<PreparedGif>> future =
                     loadingFuture;
 
             loadingFuture = null;
 
             if (future.isDone() && !future.isCompletedExceptionally()
                     && !future.isCancelled()) {
-
-                PreparedGif prepared = future.getNow(null);
-
-                if (prepared != null) {
-                    prepared.close();
-                }
+                closePreparedList(future.getNow(null));
             }
 
             future.cancel(true);
@@ -518,6 +446,7 @@ public class IntroScreen extends Screen {
         stopLoader();
 
         closeCurrentGif();
+        closeRemainingPreparedGifs();
 
         if (dynamicTexture != null) {
 
