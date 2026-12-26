@@ -33,9 +33,18 @@ public class IntroScreen extends Screen {
     private static final int GIF_WIDTH = 1920;
     private static final int GIF_HEIGHT = 1080;
 
-    private static final int FRAME_RATE = 30;
-    private static final long FRAME_DURATION_NANOS = 1_000_000_000L / FRAME_RATE;
 
+    private static final int FRAME_RATE = 30;
+
+    private static final int[] GIF_FRAME_COUNTS = {
+            300, 300, 300, 300, 300, 300, 300, 120
+    };
+
+    private static final int TOTAL_FRAME_COUNT = 2220;
+    private static final long TOTAL_DURATION_NANOS =
+            (TOTAL_FRAME_COUNT * 1_000_000_000L) / FRAME_RATE;
+
+    // Небольшой запас готовых кадров, чтобы декодер успевал за 30 FPS.
     private static final int FRAME_QUEUE_CAPACITY = 6;
 
     private static final String[] GIF_FILES = {
@@ -49,7 +58,7 @@ public class IntroScreen extends Screen {
             "intro8.gif"
     };
 
-
+  
     private final ExecutorService gifLoader =
             Executors.newSingleThreadExecutor(runnable -> {
                 Thread thread = new Thread(runnable, "IntroAnim-GIF-Loader");
@@ -75,7 +84,9 @@ public class IntroScreen extends Screen {
 
     private CompletableFuture<PreparedGif> loadingFuture;
 
-    private long nextFrameTime = 0L;
+
+    private long timelineStartNanos = 0L;
+    private int activeGifIndex = -1;
 
     private boolean finished = false;
     private boolean initialized = false;
@@ -132,15 +143,6 @@ public class IntroScreen extends Screen {
         mc.getSoundManager().stop(null, SoundSource.MUSIC);
     }
 
-    @Override
-    public void tick() {
-        super.tick();
-
-        if (!finished) {
-            stopMinecraftMusic();
-        }
-    }
-
 
     private void requestNextGif() {
         if (disposed || finished || loadingFuture != null) {
@@ -151,7 +153,8 @@ public class IntroScreen extends Screen {
             return;
         }
 
-        String fileName = GIF_FILES[currentGif++];
+        int gifIndex = currentGif++;
+        String fileName = GIF_FILES[gifIndex];
 
         try {
             ResourceLocation location = new ResourceLocation(
@@ -186,12 +189,13 @@ public class IntroScreen extends Screen {
                     }
 
 
+                    // здесь, в потоке загрузчика, а не в render-потоке Minecraft.
                     NativeImage firstPrepared = convertToNativeImage(first);
 
                     PreparedGif prepared = new PreparedGif(
                             sequence,
                             firstPrepared,
-                            sequence.getLastDelay()
+                            gifIndex
                     );
 
                     if (disposed) {
@@ -259,30 +263,43 @@ public class IntroScreen extends Screen {
         }
 
         gif = prepared.sequence;
+        activeGifIndex = prepared.gifIndex;
 
-   
+  
         NativeImage firstFrame = prepared.firstFrame;
-        prepared.firstFrame = null; // владение передаётся DynamicTexture
+        prepared.firstFrame = null;
         uploadFrame(firstFrame);
 
-        long now = System.nanoTime();
-        long firstFrameDelayNanos = Math.max(10, prepared.delay) * 1_000_000L;
-
         if (!soundStarted) {
+
             stopMinecraftMusic();
+            timelineStartNanos = System.nanoTime();
             IntroAnimMod.playIntroSound();
             soundStarted = true;
-
-            nextFrameTime = now + firstFrameDelayNanos;
-        } else {
-
-            nextFrameTime = Math.max(nextFrameTime, now) + firstFrameDelayNanos;
         }
 
         frameStream = new FrameStream(gif);
         startFrameDecoder(frameStream);
-
         requestNextGif();
+    }
+
+    private static long getFirstGlobalFrame(int gifIndex) {
+        long frame = 0L;
+        for (int i = 0; i < gifIndex; i++) {
+            frame += GIF_FRAME_COUNTS[i];
+        }
+        return frame;
+    }
+
+    private static int getGifIndexForGlobalFrame(long globalFrame) {
+        long remaining = globalFrame;
+        for (int i = 0; i < GIF_FRAME_COUNTS.length; i++) {
+            if (remaining < GIF_FRAME_COUNTS[i]) {
+                return i;
+            }
+            remaining -= GIF_FRAME_COUNTS[i];
+        }
+        return GIF_FRAME_COUNTS.length;
     }
 
 
@@ -298,9 +315,11 @@ public class IntroScreen extends Screen {
                     }
 
 
-                    int frameDelay = stream.sequence.getLastDelay();
                     NativeImage preparedFrame = convertToNativeImage(frame);
-                    FrameData data = new FrameData(preparedFrame, frameDelay);
+                    FrameData data = new FrameData(
+                            preparedFrame,
+                            stream.sequence.getLastFrameIndex()
+                    );
 
                     while (!disposed && !finished && !stream.cancelled) {
                         if (stream.frames.offer(data, 100, TimeUnit.MILLISECONDS)) {
@@ -338,64 +357,72 @@ public class IntroScreen extends Screen {
                 return;
             }
 
-            if (now < nextFrameTime) {
+            if (!soundStarted) {
                 return;
             }
 
-            NativeImage latestFrame = null;
-
-
-            while (!finished && gif != null && now >= nextFrameTime) {
-                FrameData frame = frameStream.frames.poll();
-
-                if (frame == null) {
-                    break;
-                }
-
-                if (latestFrame != null) {
-                    latestFrame.close();
-                }
-
-                latestFrame = frame.image;
-                nextFrameTime += Math.max(10, frame.delay) * 1_000_000L;
-                now = System.nanoTime();
+            long elapsed = Math.max(0L, now - timelineStartNanos);
+            if (elapsed >= TOTAL_DURATION_NANOS) {
+                finishIntro();
+                return;
             }
 
-            if (latestFrame != null) {
-                if (!finished) {
-                    uploadFrame(latestFrame);
-                } else {
-                    latestFrame.close();
-                }
+            long globalFrame = (elapsed * FRAME_RATE) / 1_000_000_000L;
+            int wantedGif = getGifIndexForGlobalFrame(globalFrame);
+
+            if (wantedGif >= GIF_FILES.length) {
+                finishIntro();
+                return;
             }
 
-
-            if (frameStream != null
-                    && frameStream.ended
-                    && frameStream.frames.isEmpty()
-                    && System.nanoTime() >= nextFrameTime) {
-
-                if (frameStream.error != null) {
-                    throw new RuntimeException(
-                            "GIF frame decoding failed",
-                            frameStream.error
-                    );
-                }
-
+            if (wantedGif != activeGifIndex) {
                 PreparedGif prepared = takePreparedGif();
-
                 if (prepared == null) {
-                    if (loadingFuture == null && currentGif >= GIF_FILES.length) {
-                        closeCurrentGif();
-                        finishIntro();
-                    }
 
                     return;
                 }
 
+                if (prepared.gifIndex != wantedGif) {
+                    prepared.close();
+                    throw new IllegalStateException(
+                            "Unexpected GIF order. Expected " + wantedGif
+                                    + ", got " + prepared.gifIndex
+                    );
+                }
+
                 closeCurrentGif();
                 startPreparedGif(prepared);
-            } else if (frameStream != null && frameStream.error != null) {
+            }
+
+            long firstFrame = getFirstGlobalFrame(activeGifIndex);
+            int localTargetFrame = (int) Math.max(
+                    0L,
+                    Math.min(
+                            GIF_FRAME_COUNTS[activeGifIndex] - 1L,
+                            globalFrame - firstFrame
+                    )
+            );
+
+            NativeImage latestDueFrame = null;
+            FrameData data;
+            while ((data = frameStream.frames.peek()) != null
+                    && data.frameIndex <= localTargetFrame) {
+                data = frameStream.frames.poll();
+                if (data == null) {
+                    break;
+                }
+
+                if (latestDueFrame != null) {
+                    latestDueFrame.close();
+                }
+                latestDueFrame = data.image;
+            }
+
+            if (latestDueFrame != null) {
+                uploadFrame(latestDueFrame);
+            }
+
+            if (frameStream.error != null) {
                 throw new RuntimeException(
                         "GIF frame decoding failed",
                         frameStream.error
@@ -417,6 +444,7 @@ public class IntroScreen extends Screen {
             frame.close();
             return;
         }
+
 
         NativeImage previous = dynamicTexture.getPixels();
         dynamicTexture.setPixels(frame);
@@ -602,16 +630,16 @@ public class IntroScreen extends Screen {
     private static class PreparedGif {
         private final GifSequence sequence;
         private NativeImage firstFrame;
-        private final int delay;
+        private final int gifIndex;
 
         private PreparedGif(
                 GifSequence sequence,
                 NativeImage firstFrame,
-                int delay
+                int gifIndex
         ) {
             this.sequence = sequence;
             this.firstFrame = firstFrame;
-            this.delay = delay;
+            this.gifIndex = gifIndex;
         }
 
         private void close() {
@@ -629,11 +657,11 @@ public class IntroScreen extends Screen {
 
     private static class FrameData {
         private final NativeImage image;
-        private final int delay;
+        private final int frameIndex;
 
-        private FrameData(NativeImage image, int delay) {
+        private FrameData(NativeImage image, int frameIndex) {
             this.image = image;
-            this.delay = delay;
+            this.frameIndex = frameIndex;
         }
     }
 
@@ -658,7 +686,7 @@ public class IntroScreen extends Screen {
         private final BufferedImage canvas;
 
         private int frameIndex = 0;
-        private int lastDelay = 10;
+        private int lastFrameIndex = -1;
 
         private String previousDisposal = "none";
 
@@ -691,6 +719,7 @@ public class IntroScreen extends Screen {
             reader.setInput(imageInput, false, false);
 
 
+
             canvas = new BufferedImage(
                     GIF_WIDTH,
                     GIF_HEIGHT,
@@ -698,8 +727,8 @@ public class IntroScreen extends Screen {
             );
         }
 
-        int getLastDelay() {
-            return lastDelay;
+        int getLastFrameIndex() {
+            return lastFrameIndex;
         }
 
         BufferedImage nextFrame() throws Exception {
@@ -723,8 +752,6 @@ public class IntroScreen extends Screen {
 
             IIOMetadataNode descriptor = findNode(root, "ImageDescriptor");
             IIOMetadataNode control = findNode(root, "GraphicControlExtension");
-
-            lastDelay = Math.max(1, getInt(control, "delayTime", 1)) * 10;
 
             int left = getInt(descriptor, "imageLeftPosition", 0);
             int top = getInt(descriptor, "imageTopPosition", 0);
@@ -756,6 +783,7 @@ public class IntroScreen extends Screen {
             previousDisposal = disposal;
             previousSnapshot = snapshot;
 
+            lastFrameIndex = frameIndex;
             frameIndex++;
 
             return canvas;
