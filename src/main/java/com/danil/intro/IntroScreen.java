@@ -33,12 +33,10 @@ public class IntroScreen extends Screen {
     private static final int GIF_WIDTH = 1920;
     private static final int GIF_HEIGHT = 1080;
 
-
     private static final int FRAME_RATE = 30;
     private static final long FRAME_DURATION_NANOS = 1_000_000_000L / FRAME_RATE;
 
-
-    private static final int FRAME_QUEUE_CAPACITY = 4;
+    private static final int FRAME_QUEUE_CAPACITY = 6;
 
     private static final String[] GIF_FILES = {
             "intro1.gif",
@@ -50,8 +48,6 @@ public class IntroScreen extends Screen {
             "intro7.gif",
             "intro8.gif"
     };
-
-    private final int[] pixelBuffer = new int[GIF_WIDTH * GIF_HEIGHT];
 
 
     private final ExecutorService gifLoader =
@@ -189,11 +185,13 @@ public class IntroScreen extends Screen {
                         );
                     }
 
-                    BufferedImage firstCopy = copyImage(first);
+
+                    NativeImage firstPrepared = convertToNativeImage(first);
 
                     PreparedGif prepared = new PreparedGif(
                             sequence,
-                            firstCopy
+                            firstPrepared,
+                            sequence.getLastDelay()
                     );
 
                     if (disposed) {
@@ -262,20 +260,23 @@ public class IntroScreen extends Screen {
 
         gif = prepared.sequence;
 
-
-        uploadFrame(prepared.firstFrame);
+   
+        NativeImage firstFrame = prepared.firstFrame;
+        prepared.firstFrame = null; // владение передаётся DynamicTexture
+        uploadFrame(firstFrame);
 
         long now = System.nanoTime();
+        long firstFrameDelayNanos = Math.max(10, prepared.delay) * 1_000_000L;
 
         if (!soundStarted) {
             stopMinecraftMusic();
             IntroAnimMod.playIntroSound();
             soundStarted = true;
 
-            nextFrameTime = now + FRAME_DURATION_NANOS;
+            nextFrameTime = now + firstFrameDelayNanos;
         } else {
 
-            nextFrameTime += FRAME_DURATION_NANOS;
+            nextFrameTime = Math.max(nextFrameTime, now) + firstFrameDelayNanos;
         }
 
         frameStream = new FrameStream(gif);
@@ -296,13 +297,19 @@ public class IntroScreen extends Screen {
                         return;
                     }
 
-                    BufferedImage frameCopy = copyImage(frame);
-                    FrameData data = new FrameData(frameCopy);
+
+                    int frameDelay = stream.sequence.getLastDelay();
+                    NativeImage preparedFrame = convertToNativeImage(frame);
+                    FrameData data = new FrameData(preparedFrame, frameDelay);
 
                     while (!disposed && !finished && !stream.cancelled) {
                         if (stream.frames.offer(data, 100, TimeUnit.MILLISECONDS)) {
+                            data = null;
                             break;
                         }
+                    }
+                    if (data != null) {
+                        data.image.close();
                     }
                 }
             } catch (InterruptedException ignored) {
@@ -335,7 +342,7 @@ public class IntroScreen extends Screen {
                 return;
             }
 
-            BufferedImage latestFrame = null;
+            NativeImage latestFrame = null;
 
 
             while (!finished && gif != null && now >= nextFrameTime) {
@@ -345,18 +352,27 @@ public class IntroScreen extends Screen {
                     break;
                 }
 
-                latestFrame = frame.image;
+                if (latestFrame != null) {
+                    latestFrame.close();
+                }
 
-                nextFrameTime += FRAME_DURATION_NANOS;
+                latestFrame = frame.image;
+                nextFrameTime += Math.max(10, frame.delay) * 1_000_000L;
                 now = System.nanoTime();
             }
 
             if (latestFrame != null) {
-                uploadFrame(latestFrame);
+                if (!finished) {
+                    uploadFrame(latestFrame);
+                } else {
+                    latestFrame.close();
+                }
             }
 
 
-            if (frameStream.ended && frameStream.frames.isEmpty()
+            if (frameStream != null
+                    && frameStream.ended
+                    && frameStream.frames.isEmpty()
                     && System.nanoTime() >= nextFrameTime) {
 
                 if (frameStream.error != null) {
@@ -373,14 +389,13 @@ public class IntroScreen extends Screen {
                         closeCurrentGif();
                         finishIntro();
                     }
-        
+
                     return;
                 }
 
                 closeCurrentGif();
                 startPreparedGif(prepared);
-
-            } else if (frameStream.error != null) {
+            } else if (frameStream != null && frameStream.error != null) {
                 throw new RuntimeException(
                         "GIF frame decoding failed",
                         frameStream.error
@@ -393,43 +408,23 @@ public class IntroScreen extends Screen {
         }
     }
 
-    private void uploadFrame(BufferedImage frame) {
-        if (dynamicTexture == null || disposed || frame == null) {
+    private void uploadFrame(NativeImage frame) {
+        if (frame == null) {
             return;
         }
 
-        NativeImage pixels = dynamicTexture.getPixels();
-
-        if (pixels == null) {
-            finishIntro();
+        if (dynamicTexture == null || disposed) {
+            frame.close();
             return;
         }
 
-        frame.getRGB(
-                0,
-                0,
-                GIF_WIDTH,
-                GIF_HEIGHT,
-                pixelBuffer,
-                0,
-                GIF_WIDTH
-        );
-
-        int index = 0;
-
-        for (int y = 0; y < GIF_HEIGHT; y++) {
-            for (int x = 0; x < GIF_WIDTH; x++) {
-                int argb = pixelBuffer[index++];
-
-                int abgr =
-                        (argb & 0xFF00FF00)
-                        | ((argb & 0x00FF0000) >>> 16)
-                        | ((argb & 0x000000FF) << 16);
-
-                pixels.setPixelRGBA(x, y, abgr);
-            }
-        }
+        NativeImage previous = dynamicTexture.getPixels();
+        dynamicTexture.setPixels(frame);
         dynamicTexture.upload();
+
+        if (previous != null && previous != frame) {
+            previous.close();
+        }
     }
 
     @Override
@@ -486,7 +481,10 @@ public class IntroScreen extends Screen {
     private void closeCurrentGif() {
         if (frameStream != null) {
             frameStream.cancelled = true;
-            frameStream.frames.clear();
+            FrameData queued;
+            while ((queued = frameStream.frames.poll()) != null) {
+                queued.image.close();
+            }
             frameStream = null;
         }
 
@@ -505,7 +503,10 @@ public class IntroScreen extends Screen {
 
         if (frameStream != null) {
             frameStream.cancelled = true;
-            frameStream.frames.clear();
+            FrameData queued;
+            while ((queued = frameStream.frames.poll()) != null) {
+                queued.image.close();
+            }
         }
 
         if (loadingFuture != null) {
@@ -562,27 +563,62 @@ public class IntroScreen extends Screen {
                 source.getHeight(),
                 BufferedImage.TYPE_INT_ARGB
         );
-
         Graphics2D graphics = copy.createGraphics();
         graphics.setComposite(AlphaComposite.Src);
         graphics.drawImage(source, 0, 0, null);
         graphics.dispose();
-
         return copy;
+    }
+
+    private static NativeImage convertToNativeImage(BufferedImage source) {
+        NativeImage result = new NativeImage(
+                GIF_WIDTH,
+                GIF_HEIGHT,
+                false
+        );
+
+        try {
+            int width = Math.min(source.getWidth(), GIF_WIDTH);
+            int height = Math.min(source.getHeight(), GIF_HEIGHT);
+            int[] row = new int[width];
+
+            for (int y = 0; y < height; y++) {
+                source.getRGB(0, y, width, 1, row, 0, width);
+                for (int x = 0; x < width; x++) {
+                    int argb = row[x];
+                    int abgr = (argb & 0xFF00FF00)
+                            | ((argb & 0x00FF0000) >>> 16)
+                            | ((argb & 0x000000FF) << 16);
+                    result.setPixelRGBA(x, y, abgr);
+                }
+            }
+            return result;
+        } catch (RuntimeException | Error t) {
+            result.close();
+            throw t;
+        }
     }
 
     private static class PreparedGif {
         private final GifSequence sequence;
-        private final BufferedImage firstFrame;
+        private NativeImage firstFrame;
+        private final int delay;
+
         private PreparedGif(
                 GifSequence sequence,
-                BufferedImage firstFrame
+                NativeImage firstFrame,
+                int delay
         ) {
             this.sequence = sequence;
             this.firstFrame = firstFrame;
+            this.delay = delay;
         }
 
         private void close() {
+            if (firstFrame != null) {
+                firstFrame.close();
+                firstFrame = null;
+            }
             try {
                 sequence.close();
             } catch (Exception e) {
@@ -592,10 +628,12 @@ public class IntroScreen extends Screen {
     }
 
     private static class FrameData {
-        private final BufferedImage image;
+        private final NativeImage image;
+        private final int delay;
 
-        private FrameData(BufferedImage image) {
+        private FrameData(NativeImage image, int delay) {
             this.image = image;
+            this.delay = delay;
         }
     }
 
@@ -620,6 +658,7 @@ public class IntroScreen extends Screen {
         private final BufferedImage canvas;
 
         private int frameIndex = 0;
+        private int lastDelay = 10;
 
         private String previousDisposal = "none";
 
@@ -651,17 +690,16 @@ public class IntroScreen extends Screen {
             reader = readers.next();
             reader.setInput(imageInput, false, false);
 
-            /*
-             * Не вызываем getNumImages(true): этот вызов может просканировать
-             * весь GIF-файл ещё до начала воспроизведения.
-             * Кадры читаются последовательно до конца потока.
-             */
 
             canvas = new BufferedImage(
                     GIF_WIDTH,
                     GIF_HEIGHT,
                     BufferedImage.TYPE_INT_ARGB
             );
+        }
+
+        int getLastDelay() {
+            return lastDelay;
         }
 
         BufferedImage nextFrame() throws Exception {
@@ -685,6 +723,8 @@ public class IntroScreen extends Screen {
 
             IIOMetadataNode descriptor = findNode(root, "ImageDescriptor");
             IIOMetadataNode control = findNode(root, "GraphicControlExtension");
+
+            lastDelay = Math.max(1, getInt(control, "delayTime", 1)) * 10;
 
             int left = getInt(descriptor, "imageLeftPosition", 0);
             int top = getInt(descriptor, "imageTopPosition", 0);
