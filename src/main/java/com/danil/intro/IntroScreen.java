@@ -33,7 +33,12 @@ public class IntroScreen extends Screen {
     private static final int GIF_WIDTH = 1920;
     private static final int GIF_HEIGHT = 1080;
 
-    private static final int FRAME_QUEUE_CAPACITY = 2;
+
+    private static final int FRAME_RATE = 30;
+    private static final long FRAME_DURATION_NANOS = 1_000_000_000L / FRAME_RATE;
+
+
+    private static final int FRAME_QUEUE_CAPACITY = 4;
 
     private static final String[] GIF_FILES = {
             "intro1.gif",
@@ -188,8 +193,7 @@ public class IntroScreen extends Screen {
 
                     PreparedGif prepared = new PreparedGif(
                             sequence,
-                            firstCopy,
-                            sequence.getLastDelay()
+                            firstCopy
                     );
 
                     if (disposed) {
@@ -262,16 +266,16 @@ public class IntroScreen extends Screen {
         uploadFrame(prepared.firstFrame);
 
         long now = System.nanoTime();
-        long delayNanos = Math.max(10, prepared.delay) * 1_000_000L;
 
         if (!soundStarted) {
             stopMinecraftMusic();
             IntroAnimMod.playIntroSound();
             soundStarted = true;
-            nextFrameTime = now + delayNanos;
+
+            nextFrameTime = now + FRAME_DURATION_NANOS;
         } else {
-            // Сохраняем общую временную шкалу между GIF.
-            nextFrameTime = Math.max(nextFrameTime, now) + delayNanos;
+
+            nextFrameTime += FRAME_DURATION_NANOS;
         }
 
         frameStream = new FrameStream(gif);
@@ -293,10 +297,7 @@ public class IntroScreen extends Screen {
                     }
 
                     BufferedImage frameCopy = copyImage(frame);
-                    FrameData data = new FrameData(
-                            frameCopy,
-                            stream.sequence.getLastDelay()
-                    );
+                    FrameData data = new FrameData(frameCopy);
 
                     while (!disposed && !finished && !stream.cancelled) {
                         if (stream.frames.offer(data, 100, TimeUnit.MILLISECONDS)) {
@@ -345,7 +346,8 @@ public class IntroScreen extends Screen {
                 }
 
                 latestFrame = frame.image;
-                nextFrameTime += Math.max(10, frame.delay) * 1_000_000L;
+
+                nextFrameTime += FRAME_DURATION_NANOS;
                 now = System.nanoTime();
             }
 
@@ -371,6 +373,7 @@ public class IntroScreen extends Screen {
                         closeCurrentGif();
                         finishIntro();
                     }
+        
                     return;
                 }
 
@@ -571,16 +574,12 @@ public class IntroScreen extends Screen {
     private static class PreparedGif {
         private final GifSequence sequence;
         private final BufferedImage firstFrame;
-        private final int delay;
-
         private PreparedGif(
                 GifSequence sequence,
-                BufferedImage firstFrame,
-                int delay
+                BufferedImage firstFrame
         ) {
             this.sequence = sequence;
             this.firstFrame = firstFrame;
-            this.delay = delay;
         }
 
         private void close() {
@@ -594,11 +593,9 @@ public class IntroScreen extends Screen {
 
     private static class FrameData {
         private final BufferedImage image;
-        private final int delay;
 
-        private FrameData(BufferedImage image, int delay) {
+        private FrameData(BufferedImage image) {
             this.image = image;
-            this.delay = delay;
         }
     }
 
@@ -623,7 +620,6 @@ public class IntroScreen extends Screen {
         private final BufferedImage canvas;
 
         private int frameIndex = 0;
-        private int lastDelay = 10;
 
         private String previousDisposal = "none";
 
@@ -655,17 +651,17 @@ public class IntroScreen extends Screen {
             reader = readers.next();
             reader.setInput(imageInput, false, false);
 
-
+            /*
+             * Не вызываем getNumImages(true): этот вызов может просканировать
+             * весь GIF-файл ещё до начала воспроизведения.
+             * Кадры читаются последовательно до конца потока.
+             */
 
             canvas = new BufferedImage(
                     GIF_WIDTH,
                     GIF_HEIGHT,
                     BufferedImage.TYPE_INT_ARGB
             );
-        }
-
-        int getLastDelay() {
-            return lastDelay;
         }
 
         BufferedImage nextFrame() throws Exception {
@@ -692,9 +688,6 @@ public class IntroScreen extends Screen {
 
             int left = getInt(descriptor, "imageLeftPosition", 0);
             int top = getInt(descriptor, "imageTopPosition", 0);
-
-            int delay = getInt(control, "delayTime", 1);
-            lastDelay = Math.max(1, delay) * 10;
 
             String disposal = getString(
                     control,
