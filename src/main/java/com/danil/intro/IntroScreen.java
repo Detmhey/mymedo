@@ -33,7 +33,6 @@ public class IntroScreen extends Screen {
     private static final int GIF_WIDTH = 1920;
     private static final int GIF_HEIGHT = 1080;
 
-
     private static final int FRAME_QUEUE_CAPACITY = 2;
 
     private static final String[] GIF_FILES = {
@@ -110,7 +109,7 @@ public class IntroScreen extends Screen {
             );
 
             dynamicTexture = new DynamicTexture(image);
-            dynamicTexture.setFilter(true, false);
+            dynamicTexture.setFilter(true, true);
 
             Minecraft.getInstance()
                     .getTextureManager()
@@ -271,7 +270,8 @@ public class IntroScreen extends Screen {
             soundStarted = true;
             nextFrameTime = now + delayNanos;
         } else {
-            nextFrameTime = now + delayNanos;
+            // Сохраняем общую временную шкалу между GIF.
+            nextFrameTime = Math.max(nextFrameTime, now) + delayNanos;
         }
 
         frameStream = new FrameStream(gif);
@@ -324,11 +324,9 @@ public class IntroScreen extends Screen {
 
             if (gif == null) {
                 PreparedGif prepared = takePreparedGif();
-
                 if (prepared != null) {
                     startPreparedGif(prepared);
                 }
-
                 return;
             }
 
@@ -336,42 +334,61 @@ public class IntroScreen extends Screen {
                 return;
             }
 
-            FrameData next = frameStream.frames.poll();
+            BufferedImage latestFrame = null;
 
-            if (next != null) {
-                uploadFrame(next.image);
-                nextFrameTime = now + Math.max(10, next.delay) * 1_000_000L;
-                return;
-            }
 
-            if (frameStream.error != null) {
-                throw new RuntimeException("GIF frame decoding failed", frameStream.error);
-            }
+            while (!finished && gif != null && now >= nextFrameTime) {
+                FrameData frame = frameStream.frames.poll();
 
-            if (!frameStream.ended) {
-
-                return;
-            }
-
-            PreparedGif prepared = takePreparedGif();
-
-            if (prepared == null) {
-                if (loadingFuture == null && currentGif >= GIF_FILES.length) {
-                    closeCurrentGif();
-                    finishIntro();
+                if (frame == null) {
+                    break;
                 }
-                return;
+
+                latestFrame = frame.image;
+                nextFrameTime += Math.max(10, frame.delay) * 1_000_000L;
+                now = System.nanoTime();
             }
 
-            closeCurrentGif();
-            startPreparedGif(prepared);
+            if (latestFrame != null) {
+                uploadFrame(latestFrame);
+            }
+
+
+            if (frameStream.ended && frameStream.frames.isEmpty()
+                    && System.nanoTime() >= nextFrameTime) {
+
+                if (frameStream.error != null) {
+                    throw new RuntimeException(
+                            "GIF frame decoding failed",
+                            frameStream.error
+                    );
+                }
+
+                PreparedGif prepared = takePreparedGif();
+
+                if (prepared == null) {
+                    if (loadingFuture == null && currentGif >= GIF_FILES.length) {
+                        closeCurrentGif();
+                        finishIntro();
+                    }
+                    return;
+                }
+
+                closeCurrentGif();
+                startPreparedGif(prepared);
+
+            } else if (frameStream.error != null) {
+                throw new RuntimeException(
+                        "GIF frame decoding failed",
+                        frameStream.error
+                );
+            }
 
         } catch (Exception e) {
             e.printStackTrace();
             finishIntro();
         }
     }
-
 
     private void uploadFrame(BufferedImage frame) {
         if (dynamicTexture == null || disposed || frame == null) {
@@ -637,6 +654,7 @@ public class IntroScreen extends Screen {
 
             reader = readers.next();
             reader.setInput(imageInput, false, false);
+
 
 
             canvas = new BufferedImage(
